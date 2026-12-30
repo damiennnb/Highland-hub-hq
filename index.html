@@ -40,7 +40,7 @@
     h1 { margin: 7px 0 5px; font-size: clamp(28px, 5vw, 42px); }
     header p { margin: 0; color: #e3e9e4; }
     main { padding: 24px 16px 48px; }
-    .notice {
+    .notice, .status-banner {
       background: #fff8e8;
       border: 1px solid #ead7a8;
       border-radius: 12px;
@@ -49,6 +49,60 @@
       color: #59451d;
       font-size: 14px;
       line-height: 1.5;
+    }
+    .status-banner.error {
+      background: #fdeeee;
+      border-color: #e3b6b6;
+      color: #7a2424;
+    }
+    .status-banner.limit {
+      background: #fff1e4;
+      border-color: #e2c09a;
+      color: #7a4318;
+    }
+    .hidden { display: none; }
+    .login-card, .chat, .employee {
+      background: var(--white);
+      border: 1px solid var(--line);
+    }
+    .login-card {
+      max-width: 420px;
+      border-radius: 16px;
+      padding: 18px;
+      box-shadow: 0 8px 28px #1b30200c;
+    }
+    .login-card h2 { margin: 0 0 8px; }
+    .login-card p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+    .login-card label {
+      display: block;
+      font-size: 13px;
+      font-weight: 700;
+      margin: 10px 0 6px;
+    }
+    .login-card input, #messageInput {
+      width: 100%;
+      min-width: 0;
+      border: 1px solid #d8d8ce;
+      border-radius: 10px;
+      padding: 13px 14px;
+      font: inherit;
+      outline-color: var(--green-light);
+    }
+    .login-card button, .signout { width: 100%; margin-top: 14px; min-height: 46px; }
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .signout {
+      width: auto;
+      margin: 0;
+      background: transparent;
+      color: var(--green);
+      border: 1px solid var(--green);
+      padding: 8px 12px;
     }
     .section-heading {
       display: flex;
@@ -65,8 +119,6 @@
       gap: 12px;
     }
     .employee {
-      background: var(--white);
-      border: 1px solid var(--line);
       border-radius: 13px;
       padding: 15px;
       box-shadow: 0 3px 12px #1b30200a;
@@ -96,8 +148,6 @@
     }
     .chat {
       margin-top: 22px;
-      background: var(--white);
-      border: 1px solid var(--line);
       border-radius: 16px;
       overflow: hidden;
       box-shadow: 0 8px 28px #1b30200c;
@@ -166,15 +216,7 @@
       border-top: 1px solid var(--line);
       background: white;
     }
-    #messageInput {
-      min-width: 0;
-      flex: 1;
-      border: 1px solid #d8d8ce;
-      border-radius: 10px;
-      padding: 13px 14px;
-      font: inherit;
-      outline-color: var(--green-light);
-    }
+    #messageInput { flex: 1; }
     button {
       border: 0;
       border-radius: 10px;
@@ -186,6 +228,7 @@
       cursor: pointer;
     }
     button:hover { background: var(--green-light); }
+    button:disabled { opacity: 0.65; cursor: wait; }
     button:focus-visible, input:focus-visible {
       outline: 3px solid var(--gold);
       outline-offset: 2px;
@@ -214,152 +257,323 @@
   </header>
 
   <main>
-    <div class="notice">
-      <strong>Prototype mode:</strong> Employee replies are simulated placeholders.
-      No AI provider accounts or APIs are connected yet. The keyword router below
-      is a temporary browser-based demonstration, not the future independent AI router.
-    </div>
+    <div id="statusBanner" class="status-banner hidden" role="status"></div>
 
-    <div class="section-heading">
-      <h2>Your AI team</h2>
-      <span class="small">8 employee roles</span>
-    </div>
-
-    <section class="employees" aria-label="AI employees">
-      <article class="employee"><div class="employee-top"><div class="avatar">👔</div><div><strong>HUB CEO</strong><span>Leadership · Cohere planned</span></div></div><div class="status">Simulation only</div></article>
-      <article class="employee"><div class="employee-top"><div class="avatar">💡</div><div><strong>Product &amp; Technology</strong><span>Product · OpenAI planned</span></div></div><div class="status">Simulation only</div></article>
-      <article class="employee"><div class="employee-top"><div class="avatar">⚙️</div><div><strong>Engineering</strong><span>Development · Anthropic planned</span></div></div><div class="status">Simulation only</div></article>
-      <article class="employee"><div class="employee-top"><div class="avatar">📣</div><div><strong>Marketing &amp; Outreach</strong><span>Marketing · xAI planned</span></div></div><div class="status">Simulation only</div></article>
-      <article class="employee"><div class="employee-top"><div class="avatar">📊</div><div><strong>Sales &amp; Finance</strong><span>Business · Google planned</span></div></div><div class="status">Simulation only</div></article>
-      <article class="employee"><div class="employee-top"><div class="avatar">🔎</div><div><strong>Research &amp; Intelligence</strong><span>Research · Perplexity planned</span></div></div><div class="status">Simulation only</div></article>
-      <article class="employee"><div class="employee-top"><div class="avatar">🤝</div><div><strong>HR &amp; Workplace Relations</strong><span>People · Mistral planned</span></div></div><div class="status">Simulation only</div></article>
-      <article class="employee"><div class="employee-top"><div class="avatar">⚖️</div><div><strong>Legal &amp; Compliance Research</strong><span>Compliance · DeepSeek planned</span></div></div><div class="status">Simulation only</div></article>
-    </section>
-
-    <section class="chat" aria-label="Group chat">
-      <div class="chat-header">
-        <h2>Highland Hub Group Chat</h2>
-        <span class="mode">SIMULATION</span>
-      </div>
-      <div id="messages" aria-live="polite">
-        <div class="system">Welcome. Send a message to the team to begin.</div>
-      </div>
-      <form class="composer" id="chatForm">
-        <input id="messageInput" type="text" placeholder="Message the whole team..." autocomplete="off" required>
-        <button type="submit">Send</button>
+    <section id="loginView" class="login-card">
+      <h2>Owner sign in</h2>
+      <p>Use the owner email and password. New accounts cannot be created here.</p>
+      <form id="loginForm">
+        <label for="emailInput">Email</label>
+        <input id="emailInput" type="email" autocomplete="username" required>
+        <label for="passwordInput">Password</label>
+        <input id="passwordInput" type="password" autocomplete="current-password" required>
+        <button type="submit" id="loginButton">Sign in</button>
       </form>
     </section>
 
-    <p class="footnote">
-      Messages currently live only in this browser page and disappear when it is
-      refreshed. The keyword router selects up to three matching employee roles;
-      if no keywords match, Research &amp; Intelligence responds. Responses are
-      placeholders, not genuine provider-generated AI replies.
-    </p>
+    <div id="appView" class="hidden">
+      <div class="toolbar">
+        <div class="small">Signed in as owner</div>
+        <button type="button" class="signout" id="signOutButton">Sign out</button>
+      </div>
+
+      <div class="notice">
+        This private chat uses one shared AI model for the employee team.
+        Other AI providers are not connected. The independent router picks who replies.
+      </div>
+
+      <div class="section-heading">
+        <h2>Your AI team</h2>
+        <span class="small">8 employee roles</span>
+      </div>
+
+      <section class="employees" aria-label="AI employees">
+        <article class="employee"><div class="employee-top"><div class="avatar">👔</div><div><strong>HUB CEO</strong><span>Leadership</span></div></div><div class="status">Ready</div></article>
+        <article class="employee"><div class="employee-top"><div class="avatar">💡</div><div><strong>Product &amp; Technology</strong><span>Product</span></div></div><div class="status">Ready</div></article>
+        <article class="employee"><div class="employee-top"><div class="avatar">⚙️</div><div><strong>Engineering</strong><span>Development</span></div></div><div class="status">Ready</div></article>
+        <article class="employee"><div class="employee-top"><div class="avatar">📣</div><div><strong>Marketing &amp; Outreach</strong><span>Marketing</span></div></div><div class="status">Ready</div></article>
+        <article class="employee"><div class="employee-top"><div class="avatar">📊</div><div><strong>Sales &amp; Finance</strong><span>Business</span></div></div><div class="status">Ready</div></article>
+        <article class="employee"><div class="employee-top"><div class="avatar">🔎</div><div><strong>Research &amp; Intelligence</strong><span>Research</span></div></div><div class="status">Ready</div></article>
+        <article class="employee"><div class="employee-top"><div class="avatar">🤝</div><div><strong>HR &amp; Workplace Relations</strong><span>People</span></div></div><div class="status">Ready</div></article>
+        <article class="employee"><div class="employee-top"><div class="avatar">⚖️</div><div><strong>Legal &amp; Compliance Research</strong><span>Compliance</span></div></div><div class="status">Ready</div></article>
+      </section>
+
+      <section class="chat" aria-label="Group chat">
+        <div class="chat-header">
+          <h2>Highland Hub Group Chat</h2>
+          <span class="mode" id="chatMode">READY</span>
+        </div>
+        <div id="messages" aria-live="polite">
+          <div class="system">Loading conversation...</div>
+        </div>
+        <form class="composer" id="chatForm">
+          <input id="messageInput" type="text" placeholder="Message the whole team..." autocomplete="off" maxlength="2000" required>
+          <button type="submit" id="sendButton">Send</button>
+        </form>
+      </section>
+
+      <p class="footnote">
+        Messages are saved to the owner account. The independent router selects up to
+        three matching employees. If nothing matches, Research &amp; Intelligence replies.
+      </p>
+    </div>
   </main>
 
   <script>
-    // Temporary keyword routing rules supplied for the Highland Hub prototype.
-    // The independent AI Message Router will replace this browser-based logic later.
-    const employees = [
-      {
-        name: "HUB CEO",
-        keywords: ["company", "team", "business", "decision", "everyone"]
-      },
-      {
-        name: "Product & Technology",
-        keywords: ["website", "app", "technology", "feature", "product"]
-      },
-      {
-        name: "Engineering",
-        keywords: ["code", "bug", "build", "error", "technical"]
-      },
-      {
-        name: "Marketing & Outreach",
-        keywords: ["marketing", "advertise", "social", "brand", "customers"]
-      },
-      {
-        name: "Sales & Finance",
-        keywords: ["money", "budget", "cost", "price", "revenue"]
-      },
-      {
-        name: "Research & Intelligence",
-        keywords: ["research", "find", "investigate", "data", "market"]
-      },
-      {
-        name: "HR & Workplace Relations",
-        keywords: ["employee", "staff", "workplace", "hiring", "team"]
-      },
-      {
-        name: "Legal & Compliance Research",
-        keywords: ["legal", "law", "contract", "compliance", "risk"]
-      }
-    ];
+    const SUPABASE_URL = "https://whlgtxtajbcaxutvwevz.supabase.co";
+    const SUPABASE_KEY = "sb_publishable_rkr4YJ5zl0b35g85jxQp2g_YYZr1NX-";
+    const FUNCTION_URL = SUPABASE_URL + "/functions/v1/highland-hub-chat";
+    const SESSION_KEY = "highland-hub-hq-session";
+    const EMPLOYEE_NAMES = {
+      ceo: "HUB CEO",
+      technology: "Product & Technology",
+      engineering: "Engineering",
+      marketing: "Marketing & Outreach",
+      finance: "Sales & Finance",
+      research: "Research & Intelligence",
+      hr: "HR & Workplace Relations",
+      legal: "Legal & Compliance Research"
+    };
 
-    const MAX_RESPONDERS = 3;
-    const FALLBACK_EMPLOYEE = "Research & Intelligence";
+    const loginView = document.getElementById("loginView");
+    const appView = document.getElementById("appView");
+    const loginForm = document.getElementById("loginForm");
+    const loginButton = document.getElementById("loginButton");
+    const chatForm = document.getElementById("chatForm");
+    const sendButton = document.getElementById("sendButton");
+    const messageInput = document.getElementById("messageInput");
     const messages = document.getElementById("messages");
-    const form = document.getElementById("chatForm");
-    const input = document.getElementById("messageInput");
+    const statusBanner = document.getElementById("statusBanner");
+    const chatMode = document.getElementById("chatMode");
+
+    function showStatus(text, kind) {
+      statusBanner.textContent = text;
+      statusBanner.className = "status-banner" + (kind ? " " + kind : "");
+    }
+
+    function hideStatus() {
+      statusBanner.className = "status-banner hidden";
+      statusBanner.textContent = "";
+    }
+
+    function saveSession(session) {
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    }
+
+    function loadSession() {
+      try {
+        return JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+      } catch (error) {
+        return null;
+      }
+    }
+
+    function clearSession() {
+      localStorage.removeItem(SESSION_KEY);
+    }
+
+    async function authRequest(path, body) {
+      const response = await fetch(SUPABASE_URL + path, {
+        method: "POST",
+        headers: {
+          apikey: SUPABASE_KEY,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(body)
+      });
+      const data = await response.json().catch(function() { return {}; });
+      if (!response.ok) {
+        throw new Error(data.error_description || data.msg || data.error || "Sign-in failed.");
+      }
+      return data;
+    }
+
+    async function refreshSession(session) {
+      if (!session || !session.refresh_token) return null;
+      const data = await authRequest("/auth/v1/token?grant_type=refresh_token", {
+        refresh_token: session.refresh_token
+      });
+      saveSession(data);
+      return data;
+    }
+
+    async function getValidSession() {
+      let session = loadSession();
+      if (!session || !session.access_token) return null;
+      const expiresAt = (session.expires_at || 0) * 1000;
+      if (expiresAt && Date.now() > expiresAt - 60000) {
+        session = await refreshSession(session);
+      }
+      return session;
+    }
+
+    async function restGet(path, session) {
+      const response = await fetch(SUPABASE_URL + path, {
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: "Bearer " + session.access_token
+        }
+      });
+      if (response.status === 401) {
+        const refreshed = await refreshSession(session);
+        if (!refreshed) throw new Error("Please sign in again.");
+        return restGet(path, refreshed);
+      }
+      if (!response.ok) throw new Error("Could not load saved chat data.");
+      return response.json();
+    }
+
+    function clearMessages() {
+      messages.textContent = "";
+    }
+
+    function addSystem(text) {
+      const item = document.createElement("div");
+      item.className = "system";
+      item.textContent = text;
+      messages.appendChild(item);
+    }
 
     function addMessage(sender, text, type) {
       const item = document.createElement("div");
       item.className = "message " + type;
-
       const name = document.createElement("span");
       name.className = "sender";
       name.textContent = sender;
-
       const body = document.createElement("div");
       body.textContent = text;
-
       item.appendChild(name);
       item.appendChild(body);
       messages.appendChild(item);
       messages.scrollTop = messages.scrollHeight;
     }
 
-    function selectResponders(message) {
-      const normalizedMessage = message.toLowerCase();
-
-      // Match whole words/phrases rather than accidental partial-word matches.
-      const matches = employees.filter(function(employee) {
-        return employee.keywords.some(function(keyword) {
-          const escapedKeyword = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const keywordPattern = new RegExp("(^|\\W)" + escapedKeyword + "(?=$|\\W)", "i");
-          return keywordPattern.test(normalizedMessage);
-        });
-      });
-
-      if (matches.length === 0) {
-        return employees.filter(function(employee) {
-          return employee.name === FALLBACK_EMPLOYEE;
-        });
+    function renderHistory(rows) {
+      clearMessages();
+      if (!rows.length) {
+        addSystem("Welcome. Send a message to the team to begin.");
+        return;
       }
-
-      return matches.slice(0, MAX_RESPONDERS);
+      rows.forEach(function(row) {
+        if (row.sender_type === "owner") {
+          addMessage("You · Owner", row.body, "owner");
+        } else if (row.sender_type === "employee") {
+          addMessage(EMPLOYEE_NAMES[row.employee_slug] || "Employee", row.body, "employee-message");
+        } else {
+          addSystem(row.body);
+        }
+      });
     }
 
-    form.addEventListener("submit", function(event) {
+    async function loadChat(session) {
+      chatMode.textContent = "LOADING";
+      const owners = await restGet("/rest/v1/hq_owners?select=user_id", session);
+      if (!owners.length) {
+        throw new Error("This account is not set up as the Highland Hub owner.");
+      }
+      const rows = await restGet(
+        "/rest/v1/chat_messages?select=sender_type,employee_slug,body,created_at&order=created_at.asc",
+        session
+      );
+      renderHistory(rows);
+      chatMode.textContent = "READY";
+    }
+
+    function showApp() {
+      loginView.classList.add("hidden");
+      appView.classList.remove("hidden");
+    }
+
+    function showLogin() {
+      appView.classList.add("hidden");
+      loginView.classList.remove("hidden");
+    }
+
+    loginForm.addEventListener("submit", async function(event) {
       event.preventDefault();
-      const message = input.value.trim();
-      if (!message) return;
-
-      addMessage("You · Owner", message, "owner");
-      input.value = "";
-
-      const responders = selectResponders(message);
-
-      responders.forEach(function(employee, index) {
-        window.setTimeout(function() {
-          addMessage(
-            employee.name,
-            "I'm on it. This is a simulated reply for now.",
-            "employee-message"
-          );
-        }, 250 + index * 180);
-      });
+      hideStatus();
+      loginButton.disabled = true;
+      loginButton.textContent = "Signing in...";
+      try {
+        const session = await authRequest("/auth/v1/token?grant_type=password", {
+          email: document.getElementById("emailInput").value.trim(),
+          password: document.getElementById("passwordInput").value
+        });
+        saveSession(session);
+        showApp();
+        await loadChat(session);
+      } catch (error) {
+        clearSession();
+        showLogin();
+        showStatus(error.message || "Sign-in failed.", "error");
+      } finally {
+        loginButton.disabled = false;
+        loginButton.textContent = "Sign in";
+      }
     });
+
+    document.getElementById("signOutButton").addEventListener("click", function() {
+      clearSession();
+      showLogin();
+      hideStatus();
+    });
+
+    chatForm.addEventListener("submit", async function(event) {
+      event.preventDefault();
+      const message = messageInput.value.trim();
+      if (!message) return;
+      hideStatus();
+      sendButton.disabled = true;
+      messageInput.disabled = true;
+      chatMode.textContent = "SENDING";
+      addMessage("You · Owner", message, "owner");
+      addSystem("The team is reading your message...");
+      messageInput.value = "";
+
+      try {
+        const session = await getValidSession();
+        if (!session) throw new Error("Please sign in again.");
+        const response = await fetch(FUNCTION_URL, {
+          method: "POST",
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: "Bearer " + session.access_token,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ message: message })
+        });
+        const data = await response.json().catch(function() { return {}; });
+        if (!response.ok) {
+          const kind = response.status === 429 ? "limit" : "error";
+          throw Object.assign(new Error(data.error || "The team could not reply."), { kind: kind });
+        }
+        await loadChat(session);
+      } catch (error) {
+        chatMode.textContent = "ERROR";
+        showStatus(error.message || "The team could not reply.", error.kind || "error");
+        addSystem(error.message || "The team could not reply.");
+      } finally {
+        sendButton.disabled = false;
+        messageInput.disabled = false;
+        if (chatMode.textContent !== "ERROR") chatMode.textContent = "READY";
+      }
+    });
+
+    (async function boot() {
+      try {
+        const session = await getValidSession();
+        if (!session) {
+          showLogin();
+          return;
+        }
+        showApp();
+        await loadChat(session);
+      } catch (error) {
+        clearSession();
+        showLogin();
+        showStatus(error.message || "Please sign in again.", "error");
+      }
+    })();
   </script>
 </body>
 </html>
