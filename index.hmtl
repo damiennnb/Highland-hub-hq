@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Highland Hub HQ</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 25px;
+      background: #10251d;
+      color: #f5f0df;
+      font-family: Arial, sans-serif;
+    }
+    h1 { color: #d7b66a; }
+    .chat {
+      background: #1c382c;
+      padding: 20px;
+      border-radius: 14px;
+      margin-top: 25px;
+    }
+    input {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 15px;
+      border-radius: 8px;
+      border: none;
+      margin-top: 15px;
+    }
+    button {
+      padding: 13px 20px;
+      margin-top: 10px;
+      background: #d7b66a;
+      border: none;
+      border-radius: 8px;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+  <h1>HIGHLAND HUB HQ</h1>
+  <p>Your AI team headquarters.</p>
+
+  <div class="chat">
+    <h2>Team Group Chat</h2>
+    <p>Welcome to the headquarters. Your team is ready.</p>
+    <div id="messages"></div>
+    <input id="message" placeholder="Message your AI team...">
+    <button onclick="sendMessage()">Send</button>
+  </div>
+
+  <script>
+    function sendMessage() {
+      const input = document.getElementById("message");
+      if (!input.value.trim()) return;
+      const msg = document.createElement("p");
+      msg.textContent = "YOU: " + input.value;
+      document.getElementById("messages").appendChild(msg);
+      input.value = "";
+    }
+  </script>
+</body>
+</html>
