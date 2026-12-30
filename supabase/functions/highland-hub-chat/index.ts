@@ -628,34 +628,85 @@ Deno.serve(async (req) => {
               };
             };
 
+            const settleCall = async (
+              reservedAmount: number,
+              callCost: number,
+              callInput: number,
+              callOutput: number,
+            ) => {
+              await supabaseFetch("/rest/v1/rpc/hq_settle_model_call", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  p_owner_id: user.id,
+                  p_reservation_id: reservationId,
+                  p_estimated_cost_usd: reservedAmount,
+                  p_actual_cost_usd: callCost,
+                  p_model_id: pricing.model_id,
+                  p_provider_label: pricing.provider_label,
+                  p_gateway: pricing.gateway,
+                  p_input_tokens: callInput,
+                  p_output_tokens: callOutput,
+                }),
+              }, true);
+            };
+
             let ai = await attempt(pricing.max_output_tokens);
             let visible = pricing.gateway === "openai" ? extractOpenAIText(ai.payload) : extractChatText(ai.payload);
             let usage = readUsage(ai.payload);
             inputTokens = usage.inputTokens;
             outputTokens = usage.outputTokens;
             reasoningTokens = usage.reasoningTokens;
-            actualCost = usage.reportedCost ?? costUsd(
-              inputTokens,
-              outputTokens,
+            const firstCost = usage.reportedCost ?? costUsd(
+              usage.inputTokens,
+              usage.outputTokens,
               pricing.input_usd_per_million,
               pricing.output_usd_per_million,
               pricing.request_fee_usd,
             );
+            actualCost = firstCost;
+            await settleCall(estimated, firstCost, usage.inputTokens, usage.outputTokens);
+            reservedOk = false;
 
             if ((!visible || outputTokens - reasoningTokens <= 0) && pricing.max_output_tokens < 4000) {
-              ai = await attempt(Math.max(pricing.max_output_tokens * 2, 4000));
-              visible = pricing.gateway === "openai" ? extractOpenAIText(ai.payload) : extractChatText(ai.payload);
-              usage = readUsage(ai.payload);
-              inputTokens += usage.inputTokens;
-              outputTokens += usage.outputTokens;
-              reasoningTokens += usage.reasoningTokens;
-              actualCost += usage.reportedCost ?? costUsd(
-                usage.inputTokens,
-                usage.outputTokens,
+              const retryTokens = Math.max(pricing.max_output_tokens * 2, 4000);
+              const retryEstimate = costUsd(
+                estimatedInput,
+                retryTokens,
                 pricing.input_usd_per_million,
                 pricing.output_usd_per_million,
                 pricing.request_fee_usd,
               );
+              const retryReserve = await supabaseFetch("/rest/v1/rpc/hq_reserve_model_call", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  p_owner_id: user.id,
+                  p_reservation_id: reservationId,
+                  p_estimated_cost_usd: retryEstimate,
+                }),
+              }, true);
+              const retryReserved = retryReserve.data as Json;
+              if (retryReserve.ok && retryReserved?.ok) {
+                reservedOk = true;
+                estimated += retryEstimate;
+                ai = await attempt(retryTokens);
+                visible = pricing.gateway === "openai" ? extractOpenAIText(ai.payload) : extractChatText(ai.payload);
+                usage = readUsage(ai.payload);
+                inputTokens += usage.inputTokens;
+                outputTokens += usage.outputTokens;
+                reasoningTokens += usage.reasoningTokens;
+                const retryCost = usage.reportedCost ?? costUsd(
+                  usage.inputTokens,
+                  usage.outputTokens,
+                  pricing.input_usd_per_million,
+                  pricing.output_usd_per_million,
+                  pricing.request_fee_usd,
+                );
+                actualCost += retryCost;
+                await settleCall(retryEstimate, retryCost, usage.inputTokens, usage.outputTokens);
+                reservedOk = false;
+              }
             }
 
             if (!ai.ok || !visible) {
@@ -665,22 +716,6 @@ Deno.serve(async (req) => {
               text = visible;
               status = "completed";
             }
-
-            await supabaseFetch("/rest/v1/rpc/hq_settle_model_call", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                p_owner_id: user.id,
-                p_reservation_id: reservationId,
-                p_estimated_cost_usd: estimated,
-                p_actual_cost_usd: actualCost,
-                p_model_id: pricing.model_id,
-                p_provider_label: pricing.provider_label,
-                p_gateway: pricing.gateway,
-                p_input_tokens: inputTokens,
-                p_output_tokens: outputTokens,
-              }),
-            }, true);
           }
         } catch (error) {
           text = `${employee.name} could not reply just now. The other employees can still answer.`;

@@ -40,7 +40,7 @@ insert into public.model_pricing (
   model_id, provider_label, gateway, input_usd_per_million, output_usd_per_million,
   request_fee_usd, reasoning_effort, max_output_tokens
 ) values
-  ('cohere/command-a-plus', 'Cohere', 'openrouter', 0.30, 1.50, 0, 'none', 800),
+  ('cohere/command-a-plus', 'Cohere', 'openrouter', 0.30, 1.50, 0, null, 800),
   ('gpt-6-luna', 'OpenAI', 'openai', 0.10, 0.50, 0, 'none', 500),
   ('anthropic/claude-sonnet-5.6', 'Anthropic', 'openrouter', 2.00, 10.00, 0, 'low', 2500),
   ('x-ai/grok-4.3', 'xAI', 'openrouter', 1.25, 2.50, 0, 'none', 800),
