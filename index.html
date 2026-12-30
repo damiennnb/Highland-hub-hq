@@ -216,8 +216,8 @@
   <main>
     <div class="notice">
       <strong>Prototype mode:</strong> Employee replies are simulated placeholders.
-      No AI provider accounts or APIs are connected yet. The keyword router below
-      is a temporary browser-based demonstration, not the future independent AI router.
+      No AI provider accounts or APIs are connected yet. The independent message
+      router below is a temporary browser-based demonstration, not a live AI service.
     </div>
 
     <div class="section-heading">
@@ -252,52 +252,14 @@
 
     <p class="footnote">
       Messages currently live only in this browser page and disappear when it is
-      refreshed. The keyword router selects up to three matching employee roles;
-      if no keywords match, Research &amp; Intelligence responds. Responses are
-      placeholders, not genuine provider-generated AI replies.
+      refreshed. The independent message router selects up to three matching
+      employee roles; if no keywords match, Research &amp; Intelligence responds.
+      Responses are placeholders, not genuine provider-generated AI replies.
     </p>
   </main>
 
+  <script src="message-router.js"></script>
   <script>
-    // Temporary keyword routing rules supplied for the Highland Hub prototype.
-    // The independent AI Message Router will replace this browser-based logic later.
-    const employees = [
-      {
-        name: "HUB CEO",
-        keywords: ["company", "team", "business", "decision", "everyone"]
-      },
-      {
-        name: "Product & Technology",
-        keywords: ["website", "app", "technology", "feature", "product"]
-      },
-      {
-        name: "Engineering",
-        keywords: ["code", "bug", "build", "error", "technical"]
-      },
-      {
-        name: "Marketing & Outreach",
-        keywords: ["marketing", "advertise", "social", "brand", "customers"]
-      },
-      {
-        name: "Sales & Finance",
-        keywords: ["money", "budget", "cost", "price", "revenue"]
-      },
-      {
-        name: "Research & Intelligence",
-        keywords: ["research", "find", "investigate", "data", "market"]
-      },
-      {
-        name: "HR & Workplace Relations",
-        keywords: ["employee", "staff", "workplace", "hiring", "team"]
-      },
-      {
-        name: "Legal & Compliance Research",
-        keywords: ["legal", "law", "contract", "compliance", "risk"]
-      }
-    ];
-
-    const MAX_RESPONDERS = 3;
-    const FALLBACK_EMPLOYEE = "Research & Intelligence";
     const messages = document.getElementById("messages");
     const form = document.getElementById("chatForm");
     const input = document.getElementById("messageInput");
@@ -319,27 +281,6 @@
       messages.scrollTop = messages.scrollHeight;
     }
 
-    function selectResponders(message) {
-      const normalizedMessage = message.toLowerCase();
-
-      // Match whole words/phrases rather than accidental partial-word matches.
-      const matches = employees.filter(function(employee) {
-        return employee.keywords.some(function(keyword) {
-          const escapedKeyword = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const keywordPattern = new RegExp("(^|\\W)" + escapedKeyword + "(?=$|\\W)", "i");
-          return keywordPattern.test(normalizedMessage);
-        });
-      });
-
-      if (matches.length === 0) {
-        return employees.filter(function(employee) {
-          return employee.name === FALLBACK_EMPLOYEE;
-        });
-      }
-
-      return matches.slice(0, MAX_RESPONDERS);
-    }
-
     form.addEventListener("submit", function(event) {
       event.preventDefault();
       const message = input.value.trim();
@@ -348,13 +289,14 @@
       addMessage("You · Owner", message, "owner");
       input.value = "";
 
-      const responders = selectResponders(message);
+      const result = HighlandHubRouter.routeMessage(message);
+      const replies = HighlandHubRouter.simulateReplies(result);
 
-      responders.forEach(function(employee, index) {
+      replies.forEach(function(reply, index) {
         window.setTimeout(function() {
           addMessage(
-            employee.name,
-            "I'm on it. This is a simulated reply for now.",
+            reply.employeeName,
+            reply.text,
             "employee-message"
           );
         }, 250 + index * 180);
