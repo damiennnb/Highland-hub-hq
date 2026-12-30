@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#123b2d">
+  <title>Highland Hub HQ</title>
+  <style>
+    :root {
+      --green: #123b2d;
+      --green-light: #1d5942;
+      --gold: #d7b56d;
+      --cream: #f4f1e8;
+      --ink: #18231e;
+      --muted: #66736b;
+      --white: #fffefa;
+      --line: #e5e1d7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--cream);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    header {
+      background: linear-gradient(135deg, var(--green), #0b281e);
+      color: white;
+      padding: 28px 20px;
+      border-bottom: 4px solid var(--gold);
+    }
+    .header-inner, main { max-width: 1100px; margin: 0 auto; }
+    .eyebrow {
+      color: var(--gold);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+    }
+    h1 { margin: 7px 0 5px; font-size: clamp(28px, 5vw, 42px); }
+    header p { margin: 0; color: #e3e9e4; }
+    main { padding: 24px 16px 48px; }
+    .notice {
+      background: #fff8e8;
+      border: 1px solid #ead7a8;
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 22px;
+      color: #59451d;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .section-heading {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 24px 0 12px;
+    }
+    h2 { margin: 0; font-size: 20px; }
+    .small { color: var(--muted); font-size: 13px; }
+    .employees {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+    }
+    .employee {
+      background: var(--white);
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      padding: 15px;
+      box-shadow: 0 3px 12px #1b30200a;
+    }
+    .employee-top { display: flex; align-items: center; gap: 10px; }
+    .avatar {
+      display: grid;
+      place-items: center;
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      background: #e9efe9;
+      font-size: 20px;
+      flex: 0 0 auto;
+    }
+    .employee strong { display: block; font-size: 14px; }
+    .employee span { color: var(--muted); font-size: 12px; }
+    .status {
+      display: inline-block;
+      margin-top: 12px;
+      color: #326348;
+      background: #e9f3eb;
+      border-radius: 20px;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .chat {
+      margin-top: 22px;
+      background: var(--white);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 8px 28px #1b30200c;
+    }
+    .chat-header {
+      background: var(--green);
+      color: white;
+      padding: 16px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .chat-header h2 { font-size: 18px; }
+    .mode {
+      color: #f4dfad;
+      border: 1px solid #8e805c;
+      border-radius: 20px;
+      padding: 5px 9px;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    #messages {
+      height: 360px;
+      overflow-y: auto;
+      padding: 18px;
+      background: #fbfaf6;
+    }
+    .message {
+      max-width: 88%;
+      margin: 0 0 13px;
+      padding: 11px 13px;
+      border-radius: 12px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+      font-size: 14px;
+    }
+    .message .sender {
+      display: block;
+      font-size: 11px;
+      font-weight: 800;
+      margin-bottom: 4px;
+      color: var(--green-light);
+    }
+    .owner {
+      margin-left: auto;
+      background: #e7efe8;
+      border: 1px solid #d3e1d5;
+    }
+    .employee-message {
+      margin-right: auto;
+      background: white;
+      border: 1px solid var(--line);
+    }
+    .system {
+      max-width: 100%;
+      margin: 8px 0 14px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .composer {
+      display: flex;
+      gap: 10px;
+      padding: 14px;
+      border-top: 1px solid var(--line);
+      background: white;
+    }
+    #messageInput {
+      min-width: 0;
+      flex: 1;
+      border: 1px solid #d8d8ce;
+      border-radius: 10px;
+      padding: 13px 14px;
+      font: inherit;
+      outline-color: var(--green-light);
+    }
+    button {
+      border: 0;
+      border-radius: 10px;
+      background: var(--green);
+      color: white;
+      padding: 0 22px;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: var(--green-light); }
+    button:focus-visible, input:focus-visible {
+      outline: 3px solid var(--gold);
+      outline-offset: 2px;
+    }
+    .footnote {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+      margin-top: 14px;
+    }
+    @media (max-width: 520px) {
+      #messages { height: 55vh; min-height: 280px; }
+      .composer { flex-direction: column; }
+      button { min-height: 46px; }
+      .message { max-width: 96%; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="eyebrow">Private headquarters</div>
+      <h1>Highland Hub HQ</h1>
+      <p>One team. One conversation. Your direction.</p>
+    </div>
+  </header>
+
+  <main>
+    <div class="notice">
+      <strong>Prototype mode:</strong> Employee replies are simulated placeholders.
+      No AI provider accounts or APIs are connected yet. The keyword router below
+      is a temporary browser-based demonstration, not the future independent AI router.
+    </div>
+
+    <div class="section-heading">
+      <h2>Your AI team</h2>
+      <span class="small">8 employee roles</span>
+    </div>
+
+    <section class="employees" aria-label="AI employees">
+      <article class="employee"><div class="employee-top"><div class="avatar">👔</div><div><strong>HUB CEO</strong><span>Leadership · Cohere planned</span></div></div><div class="status">Simulation only</div></article>
+      <article class="employee"><div class="employee-top"><div class="avatar">💡</div><div><strong>Product &amp; Technology</strong><span>Product · OpenAI planned</span></div></div><div class="status">Simulation only</div></article>
+      <article class="employee"><div class="employee-top"><div class="avatar">⚙️</div><div><strong>Engineering</strong><span>Development · Anthropic planned</span></div></div><div class="status">Simulation only</div></article>
+      <article class="employee"><div class="employee-top"><div class="avatar">📣</div><div><strong>Marketing &amp; Outreach</strong><span>Marketing · xAI planned</span></div></div><div class="status">Simulation only</div></article>
+      <article class="employee"><div class="employee-top"><div class="avatar">📊</div><div><strong>Sales &amp; Finance</strong><span>Business · Google planned</span></div></div><div class="status">Simulation only</div></article>
+      <article class="employee"><div class="employee-top"><div class="avatar">🔎</div><div><strong>Research &amp; Intelligence</strong><span>Research · Perplexity planned</span></div></div><div class="status">Simulation only</div></article>
+      <article class="employee"><div class="employee-top"><div class="avatar">🤝</div><div><strong>HR &amp; Workplace Relations</strong><span>People · Mistral planned</span></div></div><div class="status">Simulation only</div></article>
+      <article class="employee"><div class="employee-top"><div class="avatar">⚖️</div><div><strong>Legal &amp; Compliance Research</strong><span>Compliance · DeepSeek planned</span></div></div><div class="status">Simulation only</div></article>
+    </section>
+
+    <section class="chat" aria-label="Group chat">
+      <div class="chat-header">
+        <h2>Highland Hub Group Chat</h2>
+        <span class="mode">SIMULATION</span>
+      </div>
+      <div id="messages" aria-live="polite">
+        <div class="system">Welcome. Send a message to the team to begin.</div>
+      </div>
+      <form class="composer" id="chatForm">
+        <input id="messageInput" type="text" placeholder="Message the whole team..." autocomplete="off" required>
+        <button type="submit">Send</button>
+      </form>
+    </section>
+
+    <p class="footnote">
+      Messages currently live only in this browser page and disappear when it is
+      refreshed. The keyword router selects up to three matching employee roles;
+      if no keywords match, Research &amp; Intelligence responds. Responses are
+      placeholders, not genuine provider-generated AI replies.
+    </p>
+  </main>
+
+  <script>
+    // Temporary keyword routing rules supplied for the Highland Hub prototype.
+    // The independent AI Message Router will replace this browser-based logic later.
+    const employees = [
+      {
+        name: "HUB CEO",
+        keywords: ["company", "team", "business", "decision", "everyone"]
+      },
+      {
+        name: "Product & Technology",
+        keywords: ["website", "app", "technology", "feature", "product"]
+      },
+      {
+        name: "Engineering",
+        keywords: ["code", "bug", "build", "error", "technical"]
+      },
+      {
+        name: "Marketing & Outreach",
+        keywords: ["marketing", "advertise", "social", "brand", "customers"]
+      },
+      {
+        name: "Sales & Finance",
+        keywords: ["money", "budget", "cost", "price", "revenue"]
+      },
+      {
+        name: "Research & Intelligence",
+        keywords: ["research", "find", "investigate", "data", "market"]
+      },
+      {
+        name: "HR & Workplace Relations",
+        keywords: ["employee", "staff", "workplace", "hiring", "team"]
+      },
+      {
+        name: "Legal & Compliance Research",
+        keywords: ["legal", "law", "contract", "compliance", "risk"]
+      }
+    ];
+
+    const MAX_RESPONDERS = 3;
+    const FALLBACK_EMPLOYEE = "Research & Intelligence";
+    const messages = document.getElementById("messages");
+    const form = document.getElementById("chatForm");
+    const input = document.getElementById("messageInput");
+
+    function addMessage(sender, text, type) {
+      const item = document.createElement("div");
+      item.className = "message " + type;
+
+      const name = document.createElement("span");
+      name.className = "sender";
+      name.textContent = sender;
+
+      const body = document.createElement("div");
+      body.textContent = text;
+
+      item.appendChild(name);
+      item.appendChild(body);
+      messages.appendChild(item);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    function selectResponders(message) {
+      const normalizedMessage = message.toLowerCase();
+
+      // Match whole words/phrases rather than accidental partial-word matches.
+      const matches = employees.filter(function(employee) {
+        return employee.keywords.some(function(keyword) {
+          const escapedKeyword = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const keywordPattern = new RegExp("(^|\\W)" + escapedKeyword + "(?=$|\\W)", "i");
+          return keywordPattern.test(normalizedMessage);
+        });
+      });
+
+      if (matches.length === 0) {
+        return employees.filter(function(employee) {
+          return employee.name === FALLBACK_EMPLOYEE;
+        });
+      }
+
+      return matches.slice(0, MAX_RESPONDERS);
+    }
+
+    form.addEventListener("submit", function(event) {
+      event.preventDefault();
+      const message = input.value.trim();
+      if (!message) return;
+
+      addMessage("You · Owner", message, "owner");
+      input.value = "";
+
+      const responders = selectResponders(message);
+
+      responders.forEach(function(employee, index) {
+        window.setTimeout(function() {
+          addMessage(
+            employee.name,
+            "I'm on it. This is a simulated reply for now.",
+            "employee-message"
+          );
+        }, 250 + index * 180);
+      });
+    });
+  </script>
+</body>
+</html>
