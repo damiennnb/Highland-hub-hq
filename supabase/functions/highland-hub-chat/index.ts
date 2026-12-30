@@ -1,6 +1,6 @@
 // Highland Hub HQ group-chat Edge Function.
 // verify_jwt should stay true. The function also checks the caller is the owner.
-// Secrets used: OPENAI_API_KEY, plus the built-in Supabase URL and keys.
+// Secrets used: OPENAI_API_KEY, OPENROUTER_API_KEY, plus the built-in Supabase URL and keys.
 
 const ALLOWED_ORIGINS = new Set([
   "https://damiennnb.github.io",
@@ -113,11 +113,22 @@ const BUSINESS_CONTEXT = [
   "This chat is the private headquarters for the owner and the AI employee team.",
   "The owner is not technical. Speak plainly, keep replies brief, and avoid jargon.",
   "You may react to earlier employee replies in this same turn.",
-  "Do not claim that Cohere, Anthropic, xAI, Google, Perplexity, Mistral, or DeepSeek are connected.",
-  "All employee replies currently come from one shared model.",
+  "Each employee uses one fixed AI model. Do not claim a different provider is answering.",
 ].join(" ");
 
 type Json = Record<string, unknown>;
+type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+
+type ModelConfig = {
+  model_id: string;
+  provider_label: string;
+  gateway: "openai" | "openrouter";
+  input_usd_per_million: number;
+  output_usd_per_million: number;
+  request_fee_usd: number;
+  reasoning_effort: string | null;
+  max_output_tokens: number;
+};
 
 function corsHeaders(origin: string | null): HeadersInit {
   const allow = origin && ALLOWED_ORIGINS.has(origin) ? origin : "https://damiennnb.github.io";
@@ -232,11 +243,17 @@ function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
-function costUsd(inputTokens: number, outputTokens: number, inputRate: number, outputRate: number) {
-  return (inputTokens * inputRate + outputTokens * outputRate) / 1_000_000;
+function costUsd(
+  inputTokens: number,
+  outputTokens: number,
+  inputRate: number,
+  outputRate: number,
+  requestFee = 0,
+) {
+  return (inputTokens * inputRate + outputTokens * outputRate) / 1_000_000 + requestFee;
 }
 
-function extractOutputText(payload: Json): string {
+function extractOpenAIText(payload: Json): string {
   if (typeof payload.output_text === "string" && payload.output_text.trim()) {
     return payload.output_text.trim();
   }
@@ -250,6 +267,67 @@ function extractOutputText(payload: Json): string {
     }
   }
   return chunks.join("\n").trim();
+}
+
+function extractChatText(payload: Json): string {
+  const choices = Array.isArray(payload.choices) ? payload.choices as Json[] : [];
+  const message = choices[0]?.message as Json | undefined;
+  if (!message) return "";
+  if (typeof message.content === "string") return message.content.trim();
+  if (Array.isArray(message.content)) {
+    return message.content
+      .map((part) => (part && typeof part === "object" && typeof (part as Json).text === "string")
+        ? String((part as Json).text)
+        : "")
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
+function normalizePerplexityMessages(messages: ChatMessage[]): ChatMessage[] {
+  if (!messages.length) return messages;
+  const leading: ChatMessage[] = [];
+  const rest: ChatMessage[] = [];
+  let inLead = true;
+  for (const message of messages) {
+    if (inLead && message.role === "system") {
+      leading.push(message);
+      continue;
+    }
+    inLead = false;
+    rest.push(message.role === "system" ? { role: "user", content: message.content } : message);
+  }
+  const merged: ChatMessage[] = [];
+  for (const message of rest) {
+    const last = merged[merged.length - 1];
+    if (last && last.role === message.role) {
+      last.content = `${last.content}\n\n${message.content}`;
+    } else {
+      merged.push({ ...message });
+    }
+  }
+  while (merged.length && merged[merged.length - 1].role === "assistant") {
+    merged.pop();
+  }
+  if (!merged.length || merged[merged.length - 1].role !== "user") {
+    merged.push({ role: "user", content: "Please reply to the owner." });
+  }
+  return [...leading, ...merged];
+}
+
+function buildHistoryMessages(history: Json[], message: string, turnReplies: string[]): ChatMessage[] {
+  const messages: ChatMessage[] = [];
+  for (const row of history) {
+    const body = String(row.body || "").trim();
+    if (!body) continue;
+    if (row.sender_type === "owner") messages.push({ role: "user", content: `Owner: ${body}` });
+    else messages.push({ role: "assistant", content: `${String(row.employee_slug || "Employee")}: ${body}` });
+  }
+  let current = `Owner just said:\n${message}`;
+  if (turnReplies.length) current += `\n\nEarlier replies in this turn:\n${turnReplies.join("\n")}`;
+  messages.push({ role: "user", content: current });
+  return messages;
 }
 
 async function callOpenAI(args: {
@@ -277,6 +355,48 @@ async function callOpenAI(args: {
   });
   const payload = await response.json() as Json;
   return { ok: response.ok, status: response.status, payload };
+}
+
+async function callOpenRouter(args: {
+  model: string;
+  messages: ChatMessage[];
+  maxTokens: number;
+  reasoningEffort: string | null;
+}) {
+  const body: Json = {
+    model: args.model,
+    messages: args.messages,
+    max_tokens: args.maxTokens,
+    provider: { allow_fallbacks: false },
+  };
+  if (args.reasoningEffort) {
+    body.reasoning = { effort: args.reasoningEffort, exclude: true };
+  }
+  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env("OPENROUTER_API_KEY")}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": "https://damiennnb.github.io/Highland-hub-hq/",
+      "X-Title": "Highland Hub HQ",
+    },
+    body: JSON.stringify(body),
+  });
+  const payload = await response.json() as Json;
+  return { ok: response.ok, status: response.status, payload };
+}
+
+function asModelConfig(row: Json): ModelConfig {
+  return {
+    model_id: String(row.model_id),
+    provider_label: String(row.provider_label),
+    gateway: row.gateway === "openai" ? "openai" : "openrouter",
+    input_usd_per_million: Number(row.input_usd_per_million),
+    output_usd_per_million: Number(row.output_usd_per_million),
+    request_fee_usd: Number(row.request_fee_usd || 0),
+    reasoning_effort: row.reasoning_effort == null ? null : String(row.reasoning_effort),
+    max_output_tokens: Number(row.max_output_tokens || 500),
+  };
 }
 
 Deno.serve(async (req) => {
@@ -345,6 +465,18 @@ Deno.serve(async (req) => {
     const room = Array.isArray(roomRes.data) ? roomRes.data[0] as Json : null;
     if (!room?.id) return jsonResponse({ error: "Owner room is not set up yet." }, 500, origin);
 
+    const employeeRes = await supabaseFetch(
+      `/rest/v1/ai_employees?owner_id=eq.${user.id}&select=slug,name,provider_label,model_id,gateway`,
+      { method: "GET" },
+      true,
+    );
+    const employeeRows = Array.isArray(employeeRes.data) ? employeeRes.data as Json[] : [];
+    const employeeBySlug = new Map(employeeRows.map((row) => [String(row.slug), row]));
+
+    const pricingRes = await supabaseFetch("/rest/v1/model_pricing?select=*", { method: "GET" }, true);
+    const pricingRows = Array.isArray(pricingRes.data) ? pricingRes.data as Json[] : [];
+    const pricingByModel = new Map(pricingRows.map((row) => [String(row.model_id), asModelConfig(row)]));
+
     const historyRes = await supabaseFetch(
       `/rest/v1/chat_messages?owner_id=eq.${user.id}&room_id=eq.${room.id}&select=sender_type,employee_slug,body,created_at&order=created_at.desc&limit=${Number(config.history_limit || 10)}`,
       { method: "GET" },
@@ -355,27 +487,16 @@ Deno.serve(async (req) => {
     const routed = routeMessage(message, Number(config.max_responders || 3));
     const maxResponders = Math.min(3, Number(config.max_responders || 3));
     const responders = routed.responders.slice(0, maxResponders);
-
-    const historyText = history.map((row) => {
-      const who = row.sender_type === "owner" ? "Owner" : String(row.employee_slug || "Employee");
-      return `${who}: ${String(row.body || "")}`;
-    }).join("\n");
-
-    const inputRate = Number(config.input_usd_per_million || 0.10);
-    const outputRate = Number(config.output_usd_per_million || 0.50);
-    const maxOutput = Number(config.max_output_tokens || 500);
     const maxInput = Number(config.max_input_tokens || 8000);
-    const estimatedInput = Math.min(maxInput, estimateTokens(BUSINESS_CONTEXT + historyText + message) + 400);
-    const estimated = responders.length * costUsd(estimatedInput, maxOutput, inputRate, outputRate);
 
-    const reserveRes = await supabaseFetch("/rest/v1/rpc/hq_reserve_chat_turn", {
+    const beginRes = await supabaseFetch("/rest/v1/rpc/hq_begin_chat_turn", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ p_owner_id: user.id, p_estimated_cost_usd: estimated }),
+      body: JSON.stringify({ p_owner_id: user.id }),
     }, true);
-    const reserve = reserveRes.data as Json;
-    if (!reserveRes.ok || !reserve?.ok) {
-      const code = String(reserve?.code || "limit");
+    const begin = beginRes.data as Json;
+    if (!beginRes.ok || !begin?.ok) {
+      const code = String(begin?.code || "limit");
       const notices: Record<string, string> = {
         daily_message_cap: "Daily message limit reached. Try again tomorrow.",
         daily_budget: "Today's AI budget is used up. Try again tomorrow.",
@@ -385,8 +506,7 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: notices[code] || "Usage limit reached.", code }, 429, origin);
     }
 
-    const reservationId = String(reserve.reservation_id);
-    let actualCost = 0;
+    const reservationId = String(begin.reservation_id);
     const replies: Json[] = [];
 
     try {
@@ -418,41 +538,205 @@ Deno.serve(async (req) => {
 
       const turnReplies: string[] = [];
       for (const employee of responders) {
-        const system = [
-          BUSINESS_CONTEXT,
-          PERSONAS[employee.id],
-          `Your name in the chat is ${employee.name}.`,
-          "Reply in 2 to 5 short sentences.",
-        ].join(" ");
-        let userPrompt = `Recent chat:\n${historyText || "(no earlier messages)"}\n\nOwner just said:\n${message}`;
-        if (turnReplies.length) {
-          userPrompt += `\n\nEarlier replies in this turn:\n${turnReplies.join("\n")}`;
-        }
-        if (estimateTokens(system + userPrompt) > maxInput) {
-          userPrompt = userPrompt.slice(-maxInput * 4);
-        }
+        const assigned = employeeBySlug.get(employee.id);
+        const modelId = String(assigned?.model_id || "");
+        const pricing = pricingByModel.get(modelId);
+        const providerLabel = String(assigned?.provider_label || pricing?.provider_label || "AI");
+        let text = "";
+        let status = "failed";
+        let errorText: string | null = null;
+        let inputTokens = 0;
+        let outputTokens = 0;
+        let reasoningTokens = 0;
+        let actualCost = 0;
+        let estimated = 0;
+        let reservedOk = false;
 
-        const ai = await callOpenAI({
-          model: String(config.model || "gpt-6-luna"),
-          effort: String(config.reasoning_effort || "none"),
-          maxOutputTokens: maxOutput,
-          system,
-          user: userPrompt,
-        });
+        try {
+          if (!pricing || !modelId) {
+            throw new Error(`${employee.name} is missing a model assignment.`);
+          }
 
-        const usage = (ai.payload.usage || {}) as Json;
-        const inputTokens = Number(usage.input_tokens || 0);
-        const outputTokens = Number(usage.output_tokens || 0);
-        const reasoningTokens = Number(((usage.output_tokens_details || {}) as Json).reasoning_tokens || 0);
-        const callCost = costUsd(inputTokens, outputTokens, inputRate, outputRate);
-        actualCost += callCost;
+          const system = [
+            BUSINESS_CONTEXT,
+            PERSONAS[employee.id],
+            `Your name in the chat is ${employee.name}.`,
+            `You are answering through ${providerLabel}.`,
+            "Reply in 2 to 5 short sentences.",
+          ].join(" ");
+          const historyMessages = buildHistoryMessages(history, message, turnReplies);
+          const estimatedInput = Math.min(
+            maxInput,
+            estimateTokens(system + historyMessages.map((item) => item.content).join("\n")) + 200,
+          );
+          estimated = costUsd(
+            estimatedInput,
+            pricing.max_output_tokens,
+            pricing.input_usd_per_million,
+            pricing.output_usd_per_million,
+            pricing.request_fee_usd,
+          );
 
-        let text = extractOutputText(ai.payload);
-        const incomplete = ai.payload.status === "incomplete";
-        if (!ai.ok || !text) {
-          text = incomplete
-            ? "I could not finish a reply because the model ran out of output room. Please try again."
-            : "I could not get a reply just now. Please try again.";
+          const reserveCall = await supabaseFetch("/rest/v1/rpc/hq_reserve_model_call", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              p_owner_id: user.id,
+              p_reservation_id: reservationId,
+              p_estimated_cost_usd: estimated,
+            }),
+          }, true);
+          const reserved = reserveCall.data as Json;
+          if (!reserveCall.ok || !reserved?.ok) {
+            const code = String(reserved?.code || "limit");
+            text = code === "daily_budget" || code === "lifetime_budget"
+              ? `${employee.name} could not reply because the AI budget is used up.`
+              : `${employee.name} could not reserve budget for this reply.`;
+            errorText = code;
+          } else {
+            reservedOk = true;
+            const attempt = async (maxTokens: number) => {
+              if (pricing.gateway === "openai") {
+                const userPrompt = historyMessages.map((item) => item.content).join("\n\n");
+                return await callOpenAI({
+                  model: pricing.model_id,
+                  effort: pricing.reasoning_effort || "none",
+                  maxOutputTokens: maxTokens,
+                  system,
+                  user: userPrompt,
+                });
+              }
+              let messages: ChatMessage[] = [{ role: "system", content: system }, ...historyMessages];
+              if (employee.id === "research") messages = normalizePerplexityMessages(messages);
+              return await callOpenRouter({
+                model: pricing.model_id,
+                messages,
+                maxTokens,
+                reasoningEffort: pricing.reasoning_effort,
+              });
+            };
+
+            const readUsage = (payload: Json) => {
+              const usage = (payload.usage || {}) as Json;
+              return {
+                inputTokens: Number(usage.input_tokens || usage.prompt_tokens || 0),
+                outputTokens: Number(usage.output_tokens || usage.completion_tokens || 0),
+                reasoningTokens: Number(
+                  ((usage.output_tokens_details || usage.completion_tokens_details || {}) as Json).reasoning_tokens || 0,
+                ),
+                reportedCost: typeof usage.cost === "number" ? Number(usage.cost) : null,
+              };
+            };
+
+            const settleCall = async (
+              reservedAmount: number,
+              callCost: number,
+              callInput: number,
+              callOutput: number,
+            ) => {
+              await supabaseFetch("/rest/v1/rpc/hq_settle_model_call", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  p_owner_id: user.id,
+                  p_reservation_id: reservationId,
+                  p_estimated_cost_usd: reservedAmount,
+                  p_actual_cost_usd: callCost,
+                  p_model_id: pricing.model_id,
+                  p_provider_label: pricing.provider_label,
+                  p_gateway: pricing.gateway,
+                  p_input_tokens: callInput,
+                  p_output_tokens: callOutput,
+                }),
+              }, true);
+            };
+
+            let ai = await attempt(pricing.max_output_tokens);
+            let visible = pricing.gateway === "openai" ? extractOpenAIText(ai.payload) : extractChatText(ai.payload);
+            let usage = readUsage(ai.payload);
+            inputTokens = usage.inputTokens;
+            outputTokens = usage.outputTokens;
+            reasoningTokens = usage.reasoningTokens;
+            const firstCost = usage.reportedCost ?? costUsd(
+              usage.inputTokens,
+              usage.outputTokens,
+              pricing.input_usd_per_million,
+              pricing.output_usd_per_million,
+              pricing.request_fee_usd,
+            );
+            actualCost = firstCost;
+            await settleCall(estimated, firstCost, usage.inputTokens, usage.outputTokens);
+            reservedOk = false;
+
+            if ((!visible || outputTokens - reasoningTokens <= 0) && pricing.max_output_tokens < 4000) {
+              const retryTokens = Math.max(pricing.max_output_tokens * 2, 4000);
+              const retryEstimate = costUsd(
+                estimatedInput,
+                retryTokens,
+                pricing.input_usd_per_million,
+                pricing.output_usd_per_million,
+                pricing.request_fee_usd,
+              );
+              const retryReserve = await supabaseFetch("/rest/v1/rpc/hq_reserve_model_call", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  p_owner_id: user.id,
+                  p_reservation_id: reservationId,
+                  p_estimated_cost_usd: retryEstimate,
+                }),
+              }, true);
+              const retryReserved = retryReserve.data as Json;
+              if (retryReserve.ok && retryReserved?.ok) {
+                reservedOk = true;
+                estimated += retryEstimate;
+                ai = await attempt(retryTokens);
+                visible = pricing.gateway === "openai" ? extractOpenAIText(ai.payload) : extractChatText(ai.payload);
+                usage = readUsage(ai.payload);
+                inputTokens += usage.inputTokens;
+                outputTokens += usage.outputTokens;
+                reasoningTokens += usage.reasoningTokens;
+                const retryCost = usage.reportedCost ?? costUsd(
+                  usage.inputTokens,
+                  usage.outputTokens,
+                  pricing.input_usd_per_million,
+                  pricing.output_usd_per_million,
+                  pricing.request_fee_usd,
+                );
+                actualCost += retryCost;
+                await settleCall(retryEstimate, retryCost, usage.inputTokens, usage.outputTokens);
+                reservedOk = false;
+              }
+            }
+
+            if (!ai.ok || !visible) {
+              text = `${employee.name} could not get a reply from ${providerLabel}. The other employees can still answer.`;
+              errorText = ai.ok ? "empty_reply" : `${pricing.gateway}_${ai.status}`;
+            } else {
+              text = visible;
+              status = "completed";
+            }
+          }
+        } catch (error) {
+          text = `${employee.name} could not reply just now. The other employees can still answer.`;
+          errorText = error instanceof Error ? error.message : "employee_failed";
+          if (reservedOk) {
+            await supabaseFetch("/rest/v1/rpc/hq_settle_model_call", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                p_owner_id: user.id,
+                p_reservation_id: reservationId,
+                p_estimated_cost_usd: estimated,
+                p_actual_cost_usd: actualCost,
+                p_model_id: modelId || "unknown",
+                p_provider_label: providerLabel,
+                p_gateway: pricing?.gateway || "openrouter",
+                p_input_tokens: inputTokens,
+                p_output_tokens: outputTokens,
+              }),
+            }, true);
+          }
         }
 
         await supabaseFetch("/rest/v1/usage_ledger", {
@@ -463,14 +747,17 @@ Deno.serve(async (req) => {
             reservation_id: reservationId,
             message_id: ownerMessage.id,
             employee_slug: employee.id,
-            model: String(config.model || "gpt-6-luna"),
-            status: ai.ok && text ? "completed" : "failed",
+            model: modelId || null,
+            provider_label: providerLabel,
+            gateway: pricing?.gateway || assigned?.gateway || null,
+            status,
             input_tokens: inputTokens,
             output_tokens: outputTokens,
             reasoning_tokens: reasoningTokens,
-            estimated_cost_usd: estimated / responders.length,
-            actual_cost_usd: callCost,
-            error_text: ai.ok ? null : `openai_${ai.status}`,
+            estimated_cost_usd: estimated,
+            actual_cost_usd: actualCost,
+            request_fee_usd: pricing?.request_fee_usd || 0,
+            error_text: errorText,
           }),
         }, true);
 
@@ -491,17 +778,19 @@ Deno.serve(async (req) => {
           employee_slug: employee.id,
           employee_name: employee.name,
           body: text,
+          provider_label: providerLabel,
+          model_id: modelId,
+          ok: status === "completed",
         });
         turnReplies.push(`${employee.name}: ${text}`);
       }
 
-      await supabaseFetch("/rest/v1/rpc/hq_finalize_chat_turn", {
+      await supabaseFetch("/rest/v1/rpc/hq_end_chat_turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           p_owner_id: user.id,
           p_reservation_id: reservationId,
-          p_actual_cost_usd: actualCost,
         }),
       }, true);
 
@@ -512,13 +801,12 @@ Deno.serve(async (req) => {
         replies,
       }, 200, origin);
     } catch (error) {
-      await supabaseFetch("/rest/v1/rpc/hq_finalize_chat_turn", {
+      await supabaseFetch("/rest/v1/rpc/hq_end_chat_turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           p_owner_id: user.id,
           p_reservation_id: reservationId,
-          p_actual_cost_usd: actualCost,
         }),
       }, true);
       const messageText = error instanceof Error ? error.message : "Chat failed.";
