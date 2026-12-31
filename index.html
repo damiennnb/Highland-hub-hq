@@ -61,9 +61,50 @@
       color: #7a4318;
     }
     .hidden { display: none; }
-    .login-card, .chat, .employee {
+    .login-card, .chat, .employee, .project-card, .task-card {
       background: var(--white);
       border: 1px solid var(--line);
+    }
+    .project-form, .project-card, .task-card {
+      border-radius: 13px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .project-form textarea, .project-form input {
+      width: 100%;
+      border: 1px solid #d8d8ce;
+      border-radius: 10px;
+      padding: 12px;
+      font: inherit;
+      margin: 6px 0 10px;
+    }
+    .task-card { box-shadow: none; }
+    .pill {
+      display: inline-block;
+      border-radius: 20px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #e9f3eb;
+      color: #326348;
+    }
+    .deliverable-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .deliverable-actions button, .project-form button { min-height: 42px; }
+    iframe.app-preview {
+      width: 100%;
+      min-height: 280px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: white;
+      margin-top: 8px;
+    }
+    pre.deliverable-body {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #fbfaf6;
+      border-radius: 10px;
+      padding: 10px;
+      font-size: 13px;
     }
     .login-card {
       max-width: 420px;
@@ -299,6 +340,17 @@
         <article class="employee"><div class="employee-top"><div class="avatar">⚖️</div><div><strong>Legal &amp; Compliance Research</strong><span>DeepSeek · V4.1 Flash</span></div></div><div class="status">OpenRouter</div></article>
       </section>
 
+      <div class="section-heading">
+        <h2>Projects</h2>
+        <span class="small">Who is working on what</span>
+      </div>
+      <form class="project-form" id="projectForm">
+        <label for="projectBrief">What should the team make?</label>
+        <textarea id="projectBrief" rows="3" maxlength="2000" placeholder="Example: Build a simple app that lists Highland Lakes towns." required></textarea>
+        <button type="submit" id="projectButton">Start project</button>
+      </form>
+      <div id="projectList"><p class="small">No projects yet.</p></div>
+
       <section class="chat" aria-label="Group chat">
         <div class="chat-header">
           <h2>Highland Hub Group Chat</h2>
@@ -503,6 +555,7 @@
         saveSession(session);
         showApp();
         await loadChat(session);
+        await loadProjects(session);
       } catch (error) {
         clearSession();
         showLogin();
@@ -548,7 +601,11 @@
           const kind = response.status === 429 ? "limit" : "error";
           throw Object.assign(new Error(data.error || "The team could not reply."), { kind: kind });
         }
+        if (data.project_id) {
+          await runProject(session, data.project_id);
+        }
         await loadChat(session);
+        await loadProjects(session);
       } catch (error) {
         chatMode.textContent = "ERROR";
         showStatus(error.message || "The team could not reply.", error.kind || "error");
@@ -569,12 +626,169 @@
         }
         showApp();
         await loadChat(session);
+        await loadProjects(session);
       } catch (error) {
         clearSession();
         showLogin();
         showStatus(error.message || "Please sign in again.", "error");
       }
     })();
+
+    async function callAction(session, payload) {
+      const response = await fetch(FUNCTION_URL, {
+        method: "POST",
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: "Bearer " + session.access_token,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(payload)
+      });
+      const data = await response.json().catch(function() { return {}; });
+      if (!response.ok) {
+        const kind = response.status === 429 ? "limit" : "error";
+        throw Object.assign(new Error(data.error || "The team could not continue."), { kind: kind, data: data });
+      }
+      return data;
+    }
+
+    async function runProject(session, projectId) {
+      showStatus("The team is working on this project...", "");
+      for (let i = 0; i < 14; i++) {
+        const data = await callAction(session, { action: "run_step", project_id: projectId });
+        await loadProjects(session);
+        const status = data.project && data.project.status;
+        if (!status || status === "Completed" || status === "Failed" || status === "Paused") break;
+      }
+      hideStatus();
+    }
+
+    document.getElementById("projectForm").addEventListener("submit", async function(event) {
+      event.preventDefault();
+      const brief = document.getElementById("projectBrief").value.trim();
+      if (!brief) return;
+      const button = document.getElementById("projectButton");
+      button.disabled = true;
+      try {
+        const session = await getValidSession();
+        if (!session) throw new Error("Please sign in again.");
+        const started = await callAction(session, { action: "start_project", title: brief.slice(0, 80), brief: brief });
+        document.getElementById("projectBrief").value = "";
+        await runProject(session, started.project_id);
+        await loadChat(session);
+      } catch (error) {
+        showStatus(error.message || "The project could not start.", error.kind || "error");
+        const session = await getValidSession();
+        if (session) await loadProjects(session);
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    function sandboxDocument(html) {
+      const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';\">";
+      const probe = "<script>window.addEventListener('load',function(){parent.postMessage({type:'hh-check',title:document.title||'',text:(document.body&&document.body.innerText||'').slice(0,200),hasBody:!!document.body},'*');});window.addEventListener('error',function(e){parent.postMessage({type:'hh-check-error',message:String(e.message||'error')},'*');});<\/script>";
+      if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, function(match) { return match + csp + probe; });
+      return "<!DOCTYPE html><html><head>" + csp + probe + "</head><body>" + html + "</body></html>";
+    }
+
+    async function loadProjects(session) {
+      const list = document.getElementById("projectList");
+      const projects = await restGet("/rest/v1/projects?select=*&order=updated_at.desc", session);
+      const tasks = await restGet("/rest/v1/project_tasks?select=*&order=sort_order.asc", session);
+      const deliverables = await restGet("/rest/v1/deliverables?select=*&order=created_at.asc", session);
+      list.textContent = "";
+      if (!projects.length) {
+        const empty = document.createElement("p");
+        empty.className = "small";
+        empty.textContent = "No projects yet.";
+        list.appendChild(empty);
+        return;
+      }
+      projects.forEach(function(project) {
+        const card = document.createElement("article");
+        card.className = "project-card";
+        const title = document.createElement("strong");
+        title.textContent = project.title;
+        const status = document.createElement("div");
+        status.className = "pill";
+        status.textContent = project.status + (project.pause_reason ? " · " + project.pause_reason : "");
+        card.appendChild(title);
+        card.appendChild(status);
+        tasks.filter(function(task) { return task.project_id === project.id; }).forEach(function(task) {
+          const taskCard = document.createElement("div");
+          taskCard.className = "task-card";
+          taskCard.textContent = (EMPLOYEE_NAMES[task.assignee_slug] || "Unassigned") + " · " + task.status + " · " + task.title;
+          if (task.result_summary) {
+            const summary = document.createElement("div");
+            summary.className = "small";
+            summary.textContent = task.result_summary;
+            taskCard.appendChild(summary);
+          }
+          card.appendChild(taskCard);
+        });
+        deliverables.filter(function(item) { return item.project_id === project.id; }).forEach(function(item) {
+          const box = document.createElement("div");
+          const name = document.createElement("div");
+          name.textContent = item.title + " · " + item.kind;
+          const actions = document.createElement("div");
+          actions.className = "deliverable-actions";
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.textContent = "Open";
+          const downloadBtn = document.createElement("button");
+          downloadBtn.type = "button";
+          downloadBtn.textContent = "Download";
+          const pre = document.createElement("pre");
+          pre.className = "deliverable-body hidden";
+          pre.textContent = item.body;
+          openBtn.addEventListener("click", function() { pre.classList.toggle("hidden"); });
+          downloadBtn.addEventListener("click", function() {
+            const blob = new Blob([item.body], { type: item.mime_type || "text/plain" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = (item.title || "deliverable").replace(/[^\w.-]+/g, "_") + (item.kind === "app" ? ".html" : ".txt");
+            link.click();
+            URL.revokeObjectURL(url);
+          });
+          actions.appendChild(openBtn);
+          actions.appendChild(downloadBtn);
+          box.appendChild(name);
+          box.appendChild(actions);
+          box.appendChild(pre);
+          if (item.kind === "app") {
+            const frame = document.createElement("iframe");
+            frame.className = "app-preview";
+            frame.setAttribute("sandbox", "allow-scripts");
+            frame.setAttribute("referrerpolicy", "no-referrer");
+            frame.srcdoc = sandboxDocument(item.body);
+            box.appendChild(frame);
+            runSandboxChecks(session, item, frame);
+          }
+          card.appendChild(box);
+        });
+        list.appendChild(card);
+      });
+    }
+
+    function runSandboxChecks(session, item, frame) {
+      const results = { loaded: false, hasBody: false, title: "", errors: [] };
+      function onMessage(event) {
+        if (event.source !== frame.contentWindow) return;
+        if (!event.data || typeof event.data !== "object") return;
+        if (event.data.type === "hh-check") {
+          results.loaded = true;
+          results.hasBody = !!event.data.hasBody;
+          results.title = String(event.data.title || "");
+        }
+        if (event.data.type === "hh-check-error") {
+          results.errors.push(String(event.data.message || "error"));
+        }
+        callAction(session, { action: "record_checks", deliverable_id: item.id, results: results }).catch(function() {});
+      }
+      window.addEventListener("message", onMessage);
+    }
   </script>
 </body>
 </html>

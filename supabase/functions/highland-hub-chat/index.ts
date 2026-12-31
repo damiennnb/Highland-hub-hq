@@ -114,6 +114,8 @@ const BUSINESS_CONTEXT = [
   "The owner is not technical. Speak plainly, keep replies brief, and avoid jargon.",
   "You may react to earlier employee replies in this same turn.",
   "Each employee uses one fixed AI model. Do not claim a different provider is answering.",
+  "Only describe work that is actually saved in this system. Do not claim a task is finished unless a deliverable was saved.",
+  "You cannot browse the live internet, deploy apps, or open GitHub pull requests in this phase.",
 ].join(" ");
 
 type Json = Record<string, unknown>;
@@ -441,11 +443,21 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: "Send the message as JSON." }, 415, origin);
     }
 
-    const body = await req.json() as { message?: unknown };
+    const body = await req.json() as Json;
+    if (typeof body.action === "string") {
+      return await handleProjectAction(body, user.id, origin);
+    }
     if (typeof body.message !== "string") {
       return jsonResponse({ error: "Type a message first." }, 400, origin);
     }
     const message = body.message.trim();
+    if (!message) return jsonResponse({ error: "Type a message first." }, 400, origin);
+    if (message.length > 2000) {
+      return jsonResponse({ error: "Please keep messages under 2000 characters." }, 400, origin);
+    }
+    if (looksLikeWorkRequest(message)) {
+      return await startProject(user.id, message.slice(0, 80), message, origin);
+    }
 
     const configRes = await supabaseFetch("/rest/v1/hq_config?id=eq.1&select=*", { method: "GET" }, true);
     const config = Array.isArray(configRes.data) ? configRes.data[0] as Json : null;
@@ -551,6 +563,7 @@ Deno.serve(async (req) => {
         let actualCost = 0;
         let estimated = 0;
         let reservedOk = false;
+        let pendingSettleCost = 0;
 
         try {
           if (!pricing || !modelId) {
@@ -665,8 +678,11 @@ Deno.serve(async (req) => {
               pricing.request_fee_usd,
             );
             actualCost = firstCost;
+            pendingSettleCost = firstCost;
             await settleCall(estimated, firstCost, usage.inputTokens, usage.outputTokens);
             reservedOk = false;
+            pendingSettleCost = 0;
+            estimated = 0;
 
             if ((!visible || outputTokens - reasoningTokens <= 0) && pricing.max_output_tokens < 4000) {
               const retryTokens = Math.max(pricing.max_output_tokens * 2, 4000);
@@ -704,8 +720,10 @@ Deno.serve(async (req) => {
                   pricing.request_fee_usd,
                 );
                 actualCost += retryCost;
+                pendingSettleCost = retryCost;
                 await settleCall(retryEstimate, retryCost, usage.inputTokens, usage.outputTokens);
                 reservedOk = false;
+                pendingSettleCost = 0;
               }
             }
 
@@ -728,12 +746,12 @@ Deno.serve(async (req) => {
                 p_owner_id: user.id,
                 p_reservation_id: reservationId,
                 p_estimated_cost_usd: estimated,
-                p_actual_cost_usd: actualCost,
+                p_actual_cost_usd: pendingSettleCost,
                 p_model_id: modelId || "unknown",
                 p_provider_label: providerLabel,
                 p_gateway: pricing?.gateway || "openrouter",
-                p_input_tokens: inputTokens,
-                p_output_tokens: outputTokens,
+                p_input_tokens: 0,
+                p_output_tokens: 0,
               }),
             }, true);
           }
@@ -817,3 +835,494 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: messageText }, 500, origin);
   }
 });
+
+const VALID_ASSIGNEES = new Set(EMPLOYEES.map((employee) => employee.id));
+
+function looksLikeWorkRequest(message: string): boolean {
+  return /\b(build|make|create|start|draft|write)\b/i.test(message) &&
+    /\b(app|project|website|prototype|plan|document|page)\b/i.test(message);
+}
+
+function extractJsonObject(text: string): Json | null {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1)) as Json;
+  } catch {
+    return null;
+  }
+}
+
+async function logEvent(projectId: string, ownerId: string, eventType: string, detail: string, taskId?: string, actor?: string) {
+  await supabaseFetch("/rest/v1/project_events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      project_id: projectId,
+      owner_id: ownerId,
+      task_id: taskId || null,
+      actor_slug: actor || null,
+      event_type: eventType,
+      detail,
+    }),
+  }, true);
+}
+
+async function startProject(ownerId: string, title: string, brief: string, origin: string | null) {
+  const roomRes = await supabaseFetch(`/rest/v1/chat_rooms?owner_id=eq.${ownerId}&select=id`, { method: "GET" }, true);
+  const room = Array.isArray(roomRes.data) ? roomRes.data[0] as Json : null;
+  if (!room?.id) return jsonResponse({ error: "Owner room is not set up yet." }, 500, origin);
+
+  const configRes = await supabaseFetch("/rest/v1/hq_config?id=eq.1&select=max_project_steps", { method: "GET" }, true);
+  const config = Array.isArray(configRes.data) ? configRes.data[0] as Json : null;
+  const insert = await supabaseFetch("/rest/v1/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+    body: JSON.stringify({
+      owner_id: ownerId,
+      room_id: room.id,
+      title: title.trim() || "New project",
+      brief: brief.trim(),
+      status: "Pending",
+      max_steps: Number(config?.max_project_steps || 12),
+    }),
+  }, true);
+  const project = Array.isArray(insert.data) ? insert.data[0] as Json : null;
+  if (!project?.id) return jsonResponse({ error: "Could not start the project." }, 500, origin);
+
+  await logEvent(String(project.id), ownerId, "started", "The owner started this project.");
+  await supabaseFetch("/rest/v1/chat_messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      room_id: room.id,
+      owner_id: ownerId,
+      sender_type: "system",
+      body: `Project started: ${String(project.title)}. The CEO will split it into tasks.`,
+    }),
+  }, true);
+
+  return jsonResponse({ ok: true, project_id: project.id, started: true }, 200, origin);
+}
+
+async function callEmployeeModel(ownerId: string, reservationId: string, slug: string, system: string, user: string, maxTokens: number) {
+  const employeeRes = await supabaseFetch(
+    `/rest/v1/ai_employees?owner_id=eq.${ownerId}&slug=eq.${slug}&select=slug,name,provider_label,model_id,gateway`,
+    { method: "GET" },
+    true,
+  );
+  const employee = Array.isArray(employeeRes.data) ? employeeRes.data[0] as Json : null;
+  const pricingRes = await supabaseFetch(
+    `/rest/v1/model_pricing?model_id=eq.${encodeURIComponent(String(employee?.model_id || ""))}&select=*`,
+    { method: "GET" },
+    true,
+  );
+  const pricingRow = Array.isArray(pricingRes.data) ? pricingRes.data[0] as Json : null;
+  if (!employee || !pricingRow) throw new Error("Employee model is not configured.");
+  const pricing = asModelConfig(pricingRow);
+  const estimated = costUsd(
+    estimateTokens(system + user) + 200,
+    maxTokens,
+    pricing.input_usd_per_million,
+    pricing.output_usd_per_million,
+    pricing.request_fee_usd,
+  );
+  const reserveRes = await supabaseFetch("/rest/v1/rpc/hq_reserve_model_call", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      p_owner_id: ownerId,
+      p_reservation_id: reservationId,
+      p_estimated_cost_usd: estimated,
+    }),
+  }, true);
+  const reserved = reserveRes.data as Json;
+  if (!reserveRes.ok || !reserved?.ok) {
+    return { ok: false, code: String(reserved?.code || "limit"), text: "", cost: 0 };
+  }
+
+  let text = "";
+  let cost = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  try {
+    let payload: Json;
+    let httpOk = false;
+    if (pricing.gateway === "openai") {
+      const ai = await callOpenAI({
+        model: pricing.model_id,
+        effort: pricing.reasoning_effort || "none",
+        maxOutputTokens: maxTokens,
+        system,
+        user,
+      });
+      payload = ai.payload;
+      httpOk = ai.ok;
+      text = extractOpenAIText(payload);
+    } else {
+      let messages: ChatMessage[] = [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ];
+      if (slug === "research") messages = normalizePerplexityMessages(messages);
+      const ai = await callOpenRouter({
+        model: pricing.model_id,
+        messages,
+        maxTokens,
+        reasoningEffort: pricing.reasoning_effort,
+      });
+      payload = ai.payload;
+      httpOk = ai.ok;
+      text = extractChatText(payload);
+    }
+    const usage = (payload.usage || {}) as Json;
+    inputTokens = Number(usage.input_tokens || usage.prompt_tokens || 0);
+    outputTokens = Number(usage.output_tokens || usage.completion_tokens || 0);
+    cost = typeof usage.cost === "number"
+      ? Number(usage.cost)
+      : costUsd(inputTokens, outputTokens, pricing.input_usd_per_million, pricing.output_usd_per_million, pricing.request_fee_usd);
+    await supabaseFetch("/rest/v1/rpc/hq_settle_model_call", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        p_owner_id: ownerId,
+        p_reservation_id: reservationId,
+        p_estimated_cost_usd: estimated,
+        p_actual_cost_usd: cost,
+        p_model_id: pricing.model_id,
+        p_provider_label: pricing.provider_label,
+        p_gateway: pricing.gateway,
+        p_input_tokens: inputTokens,
+        p_output_tokens: outputTokens,
+      }),
+    }, true);
+    return { ok: httpOk && !!text, text, cost, code: httpOk ? "" : "provider_failed" };
+  } catch (error) {
+    await supabaseFetch("/rest/v1/rpc/hq_settle_model_call", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        p_owner_id: ownerId,
+        p_reservation_id: reservationId,
+        p_estimated_cost_usd: estimated,
+        p_actual_cost_usd: cost,
+        p_model_id: pricing.model_id,
+        p_provider_label: pricing.provider_label,
+        p_gateway: pricing.gateway,
+        p_input_tokens: inputTokens,
+        p_output_tokens: outputTokens,
+      }),
+    }, true);
+    throw error;
+  }
+}
+
+async function runProjectStep(ownerId: string, projectId: string, origin: string | null) {
+  const projectRes = await supabaseFetch(
+    `/rest/v1/projects?id=eq.${projectId}&owner_id=eq.${ownerId}&select=*`,
+    { method: "GET" },
+    true,
+  );
+  const project = Array.isArray(projectRes.data) ? projectRes.data[0] as Json : null;
+  if (!project) return jsonResponse({ error: "Project not found." }, 404, origin);
+  if (["Completed", "Failed"].includes(String(project.status))) {
+    return jsonResponse({ ok: true, project, done: true }, 200, origin);
+  }
+
+  const beginRes = await supabaseFetch("/rest/v1/rpc/hq_begin_budget_turn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ p_owner_id: ownerId }),
+  }, true);
+  const begin = beginRes.data as Json;
+  if (!beginRes.ok || !begin?.ok) {
+    const code = String(begin?.code || "limit");
+    if (code === "daily_budget" || code === "lifetime_budget") {
+      await supabaseFetch(`/rest/v1/projects?id=eq.${projectId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: "Paused",
+          pause_reason: code === "daily_budget" ? "Today's AI budget is used up." : "The Highland Hub AI budget is used up.",
+          updated_at: new Date().toISOString(),
+        }),
+      }, true);
+      return jsonResponse({
+        ok: false,
+        paused: true,
+        code,
+        error: code === "daily_budget" ? "Today's AI budget is used up. The project is paused." : "The Highland Hub AI budget is used up.",
+      }, 429, origin);
+    }
+    return jsonResponse({ error: "The team is busy. Try again in a moment.", code }, 429, origin);
+  }
+
+  const reservationId = String(begin.reservation_id);
+  try {
+    const tasksRes = await supabaseFetch(
+      `/rest/v1/project_tasks?project_id=eq.${projectId}&select=*&order=sort_order.asc`,
+      { method: "GET" },
+      true,
+    );
+    const tasks = Array.isArray(tasksRes.data) ? tasksRes.data as Json[] : [];
+    const deliverableRes = await supabaseFetch(
+      `/rest/v1/deliverables?project_id=eq.${projectId}&select=*&order=created_at.asc`,
+      { method: "GET" },
+      true,
+    );
+    const deliverables = Array.isArray(deliverableRes.data) ? deliverableRes.data as Json[] : [];
+    const stepCount = Number(project.step_count || 0) + 1;
+    const maxSteps = Number(project.max_steps || 12);
+
+    if (stepCount > maxSteps) {
+      await supabaseFetch(`/rest/v1/projects?id=eq.${projectId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "Failed", pause_reason: "This project reached its step limit.", updated_at: new Date().toISOString() }),
+      }, true);
+      return jsonResponse({ ok: false, error: "This project reached its step limit." }, 200, origin);
+    }
+
+    const shared = [
+      `Project: ${project.title}`,
+      `Owner request: ${project.brief}`,
+      "Tasks:",
+      ...tasks.map((task) => `- ${task.title} [${task.status}] assignee=${task.assignee_slug || "none"}`),
+      "Saved deliverables:",
+      ...deliverables.map((item) => `- ${item.title} (${item.kind}) by ${item.created_by_slug}: ${String(item.body).slice(0, 500)}`),
+    ].join("\n");
+
+    if (tasks.length === 0) {
+      const ceo = await callEmployeeModel(
+        ownerId,
+        reservationId,
+        "ceo",
+        `${BUSINESS_CONTEXT} You are HUB CEO. Split the owner's request into 3 or 4 tasks. Return only JSON: {"tasks":[{"title":"","assignee":"engineering","instructions":""}]}. Valid assignees: ceo, technology, engineering, marketing, finance, research, hr, legal. If the owner asked for an app, include an engineering task to build a single-file web app.`,
+        shared,
+        1200,
+      );
+      if (!ceo.ok) throw new Error("The CEO could not plan this project.");
+      const parsed = extractJsonObject(ceo.text);
+      const planned = Array.isArray(parsed?.tasks) ? parsed!.tasks as Json[] : [];
+      const usable = planned.slice(0, 4).map((task, index) => {
+        const assignee = VALID_ASSIGNEES.has(String(task.assignee)) ? String(task.assignee) : "research";
+        return {
+          project_id: projectId,
+          owner_id: ownerId,
+          title: String(task.title || `Task ${index + 1}`).slice(0, 120),
+          instructions: String(task.instructions || project.brief).slice(0, 1000),
+          assignee_slug: assignee,
+          status: "Assigned",
+          sort_order: index + 1,
+        };
+      });
+      if (!usable.length) {
+        usable.push({
+          project_id: projectId,
+          owner_id: ownerId,
+          title: "Draft the requested work",
+          instructions: String(project.brief),
+          assignee_slug: "research",
+          status: "Assigned",
+          sort_order: 1,
+        });
+      }
+      await supabaseFetch("/rest/v1/project_tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(usable),
+      }, true);
+      await supabaseFetch("/rest/v1/deliverables", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          project_id: projectId,
+          owner_id: ownerId,
+          kind: "plan",
+          title: "CEO task plan",
+          body: ceo.text,
+          mime_type: "text/plain",
+          created_by_slug: "ceo",
+        }),
+      }, true);
+      await supabaseFetch(`/rest/v1/projects?id=eq.${projectId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "Assigned", step_count: stepCount, pause_reason: null, updated_at: new Date().toISOString() }),
+      }, true);
+      await logEvent(projectId, ownerId, "planned", "The CEO split the project into tasks.", undefined, "ceo");
+    } else {
+      const openTask = tasks.find((task) => ["Pending", "Assigned", "In Progress"].includes(String(task.status)));
+      const reviewTask = tasks.find((task) => String(task.status) === "Review");
+      if (openTask) {
+        const assignee = String(openTask.assignee_slug || "research");
+        await supabaseFetch(`/rest/v1/project_tasks?id=eq.${openTask.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "In Progress", updated_at: new Date().toISOString() }),
+        }, true);
+        const wantsApp = assignee === "engineering" && /app|website|prototype|page/i.test(`${openTask.title} ${openTask.instructions} ${project.brief}`);
+        const worker = await callEmployeeModel(
+          ownerId,
+          reservationId,
+          assignee,
+          `${BUSINESS_CONTEXT} ${PERSONAS[assignee] || ""} You are doing one assigned task. Return JSON only: {"summary":"","deliverable_title":"","deliverable_kind":"document|code|app|plan","deliverable_body":"","handoff_to":""}. If you build an app, deliverable_kind must be app and deliverable_body must be one complete HTML file. Do not claim the task is completed.`,
+          `${shared}\n\nYour task: ${openTask.title}\n${openTask.instructions}\nReview notes: ${openTask.review_notes || "none"}`,
+          wantsApp ? 6000 : 3000,
+        );
+        if (!worker.ok || !worker.text) {
+          await supabaseFetch(`/rest/v1/project_tasks?id=eq.${openTask.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: "Failed", result_summary: "The assigned employee could not produce a deliverable.", updated_at: new Date().toISOString() }),
+          }, true);
+        } else {
+          const parsed = extractJsonObject(worker.text) || {};
+          const handoff = String(parsed.handoff_to || "");
+          const bodyText = String(parsed.deliverable_body || worker.text).trim();
+          if (handoff && VALID_ASSIGNEES.has(handoff) && handoff !== assignee) {
+            await supabaseFetch(`/rest/v1/project_tasks?id=eq.${openTask.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                assignee_slug: handoff,
+                status: "Assigned",
+                result_summary: String(parsed.summary || "Handed to another employee."),
+                updated_at: new Date().toISOString(),
+              }),
+            }, true);
+            await logEvent(projectId, ownerId, "handoff", `${assignee} handed this task to ${handoff}.`, String(openTask.id), assignee);
+          } else if (!bodyText) {
+            await supabaseFetch(`/rest/v1/project_tasks?id=eq.${openTask.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: "Failed", result_summary: "No deliverable was saved.", updated_at: new Date().toISOString() }),
+            }, true);
+          } else {
+            const kind = ["plan", "document", "code", "app"].includes(String(parsed.deliverable_kind))
+              ? String(parsed.deliverable_kind)
+              : (wantsApp ? "app" : "document");
+            await supabaseFetch("/rest/v1/deliverables", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                project_id: projectId,
+                task_id: openTask.id,
+                owner_id: ownerId,
+                kind,
+                title: String(parsed.deliverable_title || openTask.title).slice(0, 120),
+                body: bodyText,
+                mime_type: kind === "app" || kind === "code" ? "text/html" : "text/plain",
+                created_by_slug: assignee,
+              }),
+            }, true);
+            await supabaseFetch(`/rest/v1/project_tasks?id=eq.${openTask.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                status: "Review",
+                result_summary: String(parsed.summary || "Deliverable saved and waiting for review."),
+                updated_at: new Date().toISOString(),
+              }),
+            }, true);
+            await logEvent(projectId, ownerId, "deliverable", `${assignee} saved a deliverable for review.`, String(openTask.id), assignee);
+          }
+        }
+        await supabaseFetch(`/rest/v1/projects?id=eq.${projectId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "In Progress", step_count: stepCount, updated_at: new Date().toISOString() }),
+        }, true);
+      } else if (reviewTask) {
+        const reviewer = String(reviewTask.assignee_slug) === "ceo" ? "research" : "ceo";
+        const related = deliverables.filter((item) => item.task_id === reviewTask.id);
+        const review = await callEmployeeModel(
+          ownerId,
+          reservationId,
+          reviewer,
+          `${BUSINESS_CONTEXT} You are reviewing a teammate's saved deliverable. Return JSON only: {"decision":"approve|revise","notes":""}. Approve only if the saved deliverable actually addresses the task. Do not claim you deployed anything.`,
+          `${shared}\n\nTask under review: ${reviewTask.title}\nDeliverable:\n${related.map((item) => item.body).join("\n\n").slice(0, 4000)}`,
+          1200,
+        );
+        const parsed = extractJsonObject(review.text) || {};
+        const approve = String(parsed.decision || "") === "approve" && related.length > 0;
+        await supabaseFetch(`/rest/v1/project_tasks?id=eq.${reviewTask.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            status: approve ? "Completed" : "Assigned",
+            review_notes: String(parsed.notes || review.text).slice(0, 1000),
+            updated_at: new Date().toISOString(),
+          }),
+        }, true);
+        await logEvent(
+          projectId,
+          ownerId,
+          approve ? "approved" : "revise",
+          approve ? `${reviewer} approved the saved deliverable.` : `${reviewer} asked for a revision.`,
+          String(reviewTask.id),
+          reviewer,
+        );
+        await supabaseFetch(`/rest/v1/projects?id=eq.${projectId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "Review", step_count: stepCount, updated_at: new Date().toISOString() }),
+        }, true);
+      } else {
+        const unfinished = tasks.some((task) => String(task.status) !== "Completed");
+        await supabaseFetch(`/rest/v1/projects?id=eq.${projectId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            status: unfinished ? "Failed" : "Completed",
+            step_count: stepCount,
+            updated_at: new Date().toISOString(),
+          }),
+        }, true);
+      }
+    }
+  } catch (error) {
+    const messageText = error instanceof Error ? error.message : "Project step failed.";
+    await supabaseFetch("/rest/v1/rpc/hq_end_chat_turn", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ p_owner_id: ownerId, p_reservation_id: reservationId }),
+    }, true);
+    return jsonResponse({ error: messageText }, 500, origin);
+  }
+
+  await supabaseFetch("/rest/v1/rpc/hq_end_chat_turn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ p_owner_id: ownerId, p_reservation_id: reservationId }),
+  }, true);
+
+  const fresh = await supabaseFetch(`/rest/v1/projects?id=eq.${projectId}&select=*`, { method: "GET" }, true);
+  return jsonResponse({ ok: true, project: Array.isArray(fresh.data) ? fresh.data[0] : null }, 200, origin);
+}
+
+async function handleProjectAction(body: Json, ownerId: string, origin: string | null) {
+  if (body.action === "start_project") {
+    const title = typeof body.title === "string" ? body.title : "";
+    const brief = typeof body.brief === "string" ? body.brief : title;
+    if (!brief.trim()) return jsonResponse({ error: "Describe the project first." }, 400, origin);
+    return await startProject(ownerId, title || brief.slice(0, 80), brief, origin);
+  }
+  if (body.action === "run_step") {
+    if (typeof body.project_id !== "string") return jsonResponse({ error: "Missing project." }, 400, origin);
+    return await runProjectStep(ownerId, body.project_id, origin);
+  }
+  if (body.action === "record_checks") {
+    if (typeof body.deliverable_id !== "string" || !body.results || typeof body.results !== "object") {
+      return jsonResponse({ error: "Missing check results." }, 400, origin);
+    }
+    await supabaseFetch(`/rest/v1/deliverables?id=eq.${body.deliverable_id}&owner_id=eq.${ownerId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ check_results: body.results }),
+    }, true);
+    return jsonResponse({ ok: true }, 200, origin);
+  }
+  return jsonResponse({ error: "Unknown action." }, 400, origin);
+}
