@@ -414,6 +414,14 @@ Deno.serve(async (req) => {
   }
 
   try {
+    const contentTypeEarly = req.headers.get("Content-Type") || "";
+    if (contentTypeEarly.includes("application/json")) {
+      const earlyBody = await req.clone().json().catch(() => null) as Json | null;
+      if (earlyBody && earlyBody.action === "autonomy_tick") {
+        return await handleAutonomyTick(req, origin);
+      }
+    }
+
     const authHeader = req.headers.get("Authorization") || "";
     const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
     if (!jwt) return jsonResponse({ error: "Please sign in again." }, 401, origin);
@@ -986,6 +994,7 @@ async function callEmployeeModel(ownerId: string, reservationId: string, slug: s
   try {
     let payload: Json;
     let httpOk = false;
+    let httpStatus = 0;
     if (pricing.gateway === "openai") {
       const ai = await callOpenAI({
         model: pricing.model_id,
@@ -996,6 +1005,7 @@ async function callEmployeeModel(ownerId: string, reservationId: string, slug: s
       });
       payload = ai.payload;
       httpOk = ai.ok;
+      httpStatus = ai.status;
       text = extractOpenAIText(payload);
     } else {
       let messages: ChatMessage[] = [
@@ -1011,6 +1021,7 @@ async function callEmployeeModel(ownerId: string, reservationId: string, slug: s
       });
       payload = ai.payload;
       httpOk = ai.ok;
+      httpStatus = ai.status;
       text = extractChatText(payload);
     }
     const usage = (payload.usage || {}) as Json;
@@ -1035,7 +1046,15 @@ async function callEmployeeModel(ownerId: string, reservationId: string, slug: s
       }),
     }, true);
     const truncated = outputWasTruncated(payload) || jsonLooksTruncated(text);
-    return { ok: httpOk && !!text, text, cost, truncated, code: httpOk ? "" : "provider_failed" };
+    return {
+      ok: httpOk && !!text,
+      text,
+      cost,
+      truncated,
+      httpStatus,
+      code: httpOk ? "" : "provider_failed",
+      payload,
+    };
   } catch (error) {
     await supabaseFetch("/rest/v1/rpc/hq_settle_model_call", {
       method: "POST",
@@ -1107,10 +1126,11 @@ async function callCompleteModel(
   if (firstComplete) return first;
   const retryTokens = Math.min(Math.max(maxTokens * 2, 4000), 8000);
   const retry = await callEmployeeModel(ownerId, reservationId, slug, system, user, retryTokens);
+  const combinedCost = Number(first.cost || 0) + Number(retry.cost || 0);
   if (retry.code === "daily_budget" || retry.code === "lifetime_budget" || retry.code === "limit") {
-    return { ...retry, truncated: true, text: retry.text || first.text };
+    return { ...retry, cost: combinedCost, truncated: true, text: retry.text || first.text };
   }
-  return retry;
+  return { ...retry, cost: combinedCost };
 }
 
 async function runProjectStep(ownerId: string, projectId: string, origin: string | null, resume = false) {
@@ -1462,5 +1482,303 @@ async function handleProjectAction(body: Json, ownerId: string, origin: string |
     }, true);
     return jsonResponse({ ok: true }, 200, origin);
   }
+  if (body.action === "autonomy_status") {
+    return jsonResponse(await readAutonomyStatus(ownerId), 200, origin);
+  }
+  if (body.action === "set_autonomy") {
+    const enabled = body.enabled === true;
+    await upsertAutonomyState(ownerId, enabled
+      ? { enabled: true, paused: false, halt_reason: null }
+      : { enabled: false, paused: true });
+    return jsonResponse(await readAutonomyStatus(ownerId), 200, origin);
+  }
+  if (body.action === "pause_autonomy") {
+    await upsertAutonomyState(ownerId, { paused: true });
+    return jsonResponse(await readAutonomyStatus(ownerId), 200, origin);
+  }
+  if (body.action === "resume_autonomy") {
+    await upsertAutonomyState(ownerId, { paused: false, enabled: true });
+    return jsonResponse(await readAutonomyStatus(ownerId), 200, origin);
+  }
   return jsonResponse({ error: "Unknown action." }, 400, origin);
+}
+
+function providerOutOfCredit(status: number, payload: unknown): boolean {
+  if (status === 402) return true;
+  const text = JSON.stringify(payload || {}).toLowerCase();
+  return /insufficient credits|out of credits|payment required|credit balance|exceeded your current quota/.test(text);
+}
+
+function pickHuddleResponders(requested: unknown): string[] {
+  const allowed = new Set(["technology", "engineering", "marketing", "finance", "research", "hr", "legal"]);
+  const picked: string[] = [];
+  if (Array.isArray(requested)) {
+    for (const item of requested) {
+      const slug = String(item || "");
+      if (allowed.has(slug) && !picked.includes(slug)) picked.push(slug);
+    }
+  }
+  for (const slug of ["research", "marketing", "engineering"]) {
+    if (picked.length < 2 && !picked.includes(slug)) picked.push(slug);
+  }
+  return picked.slice(0, 3);
+}
+
+async function upsertAutonomyState(ownerId: string, patch: Json) {
+  const existing = await supabaseFetch(`/rest/v1/autonomy_state?owner_id=eq.${ownerId}&select=owner_id`, { method: "GET" }, true);
+  const rows = Array.isArray(existing.data) ? existing.data : [];
+  const body = { ...patch, owner_id: ownerId, updated_at: new Date().toISOString() };
+  if (!rows.length) {
+    await supabaseFetch("/rest/v1/autonomy_state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }, true);
+    return;
+  }
+  await supabaseFetch(`/rest/v1/autonomy_state?owner_id=eq.${ownerId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }, true);
+}
+
+async function readAutonomyStatus(ownerId: string) {
+  const stateRes = await supabaseFetch(`/rest/v1/autonomy_state?owner_id=eq.${ownerId}&select=*`, { method: "GET" }, true);
+  const state = Array.isArray(stateRes.data) ? stateRes.data[0] as Json : null;
+  const acctRes = await supabaseFetch(`/rest/v1/usage_accounts?owner_id=eq.${ownerId}&select=*`, { method: "GET" }, true);
+  const acct = Array.isArray(acctRes.data) ? acctRes.data[0] as Json : null;
+  const cfgRes = await supabaseFetch("/rest/v1/hq_config?id=eq.1&select=lifetime_budget_usd,daily_budget_usd,daily_message_cap", { method: "GET" }, true);
+  const cfg = Array.isArray(cfgRes.data) ? cfgRes.data[0] as Json : null;
+  const lifetimeBudget = Number(cfg?.lifetime_budget_usd || 19);
+  const dailyBudget = Number(cfg?.daily_budget_usd || 1.5);
+  const lifetimeSpent = Number(acct?.lifetime_spent_usd || 0);
+  const dailySpent = Number(acct?.daily_spent_usd || 0);
+  return {
+    ok: true,
+    enabled: state ? state.enabled !== false : true,
+    paused: state ? state.paused === true : false,
+    halt_reason: state?.halt_reason || null,
+    last_huddle_at: state?.last_huddle_at || null,
+    autonomous_projects_today: Number(state?.autonomous_projects_today || 0),
+    lifetime_budget_usd: lifetimeBudget,
+    daily_budget_usd: dailyBudget,
+    lifetime_spent_usd: lifetimeSpent,
+    daily_spent_usd: dailySpent,
+    lifetime_remaining_usd: Math.max(0, lifetimeBudget - lifetimeSpent),
+    daily_remaining_usd: Math.max(0, dailyBudget - dailySpent),
+    daily_message_cap: Number(cfg?.daily_message_cap || 300),
+    daily_messages: Number(acct?.daily_messages || 0),
+  };
+}
+
+async function haltAutonomy(ownerId: string, reason: string) {
+  await upsertAutonomyState(ownerId, { halt_reason: reason, paused: true });
+}
+
+async function handleAutonomyTick(req: Request, origin: string | null) {
+  const secret = req.headers.get("x-autonomy-secret") || "";
+  const matchRes = await supabaseFetch("/rest/v1/rpc/hq_autonomy_secret_matches", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ p_secret: secret }),
+  }, true);
+  if (matchRes.data !== true) {
+    return jsonResponse({ error: "Autonomy tick is not authorized." }, 401, origin);
+  }
+
+  const ownerRes = await supabaseFetch("/rest/v1/hq_owners?select=user_id&limit=1", { method: "GET" }, true);
+  const owner = Array.isArray(ownerRes.data) ? ownerRes.data[0] as Json : null;
+  if (!owner?.user_id) return jsonResponse({ error: "Owner is not set up." }, 500, origin);
+  const ownerId = String(owner.user_id);
+
+  const status = await readAutonomyStatus(ownerId);
+  if (!status.enabled || status.paused || status.halt_reason) {
+    return jsonResponse({ ok: true, skipped: true, reason: status.halt_reason || (status.paused ? "paused" : "off") }, 200, origin);
+  }
+
+  const stateRes = await supabaseFetch(`/rest/v1/autonomy_state?owner_id=eq.${ownerId}&select=*`, { method: "GET" }, true);
+  const state = Array.isArray(stateRes.data) ? stateRes.data[0] as Json : null;
+  const last = state?.last_huddle_at ? Date.parse(String(state.last_huddle_at)) : 0;
+  const huddleDue = !last || Date.now() - last >= 55 * 60 * 1000;
+
+  if (huddleDue) {
+    const huddle = await runTeamHuddle(ownerId);
+    return jsonResponse(huddle, huddle.ok === false && huddle.code ? 429 : 200, origin);
+  }
+
+  const projectRes = await supabaseFetch(
+    `/rest/v1/projects?owner_id=eq.${ownerId}&status=in.(Pending,Assigned,In Progress,Review,Paused)&select=id,status,pause_reason&order=updated_at.asc&limit=1`,
+    { method: "GET" },
+    true,
+  );
+  const project = Array.isArray(projectRes.data) ? projectRes.data[0] as Json : null;
+  if (!project?.id) return jsonResponse({ ok: true, skipped: true, reason: "no_open_project" }, 200, origin);
+
+  const step = await runProjectStep(ownerId, String(project.id), origin, String(project.status) === "Paused");
+  const stepBody = await step.json() as Json;
+  if (stepBody.code === "daily_budget" || stepBody.code === "lifetime_budget") {
+    await haltAutonomy(ownerId, String(stepBody.error || "The AI budget is used up."));
+  }
+  return jsonResponse({ ok: true, advanced_project: project.id, step: stepBody }, 200, origin);
+}
+
+async function runTeamHuddle(ownerId: string) {
+  const beginRes = await supabaseFetch("/rest/v1/rpc/hq_begin_autonomy_turn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ p_owner_id: ownerId }),
+  }, true);
+  const begin = beginRes.data as Json;
+  if (!beginRes.ok || !begin?.ok) {
+    const code = String(begin?.code || "limit");
+    if (code === "daily_budget" || code === "lifetime_budget" || code === "daily_message_cap") {
+      await haltAutonomy(ownerId, code === "daily_message_cap" ? "Today's message limit is used up." : "The AI budget is used up.");
+    }
+    return { ok: false, code, error: "Autonomous huddle skipped." };
+  }
+
+  const reservationId = String(begin.reservation_id);
+  let huddleCost = 0;
+  try {
+    const roomRes = await supabaseFetch(`/rest/v1/chat_rooms?owner_id=eq.${ownerId}&select=id`, { method: "GET" }, true);
+    const room = Array.isArray(roomRes.data) ? roomRes.data[0] as Json : null;
+    if (!room?.id) throw new Error("Owner room is not set up yet.");
+
+    const historyRes = await supabaseFetch(
+      `/rest/v1/chat_messages?owner_id=eq.${ownerId}&select=sender_type,employee_slug,body,created_at&order=created_at.desc&limit=12`,
+      { method: "GET" },
+      true,
+    );
+    const history = (Array.isArray(historyRes.data) ? historyRes.data as Json[] : []).reverse();
+    const projectRes = await supabaseFetch(
+      `/rest/v1/projects?owner_id=eq.${ownerId}&select=title,status,brief&order=updated_at.desc&limit=6`,
+      { method: "GET" },
+      true,
+    );
+    const projects = Array.isArray(projectRes.data) ? projectRes.data as Json[] : [];
+    const stateRes = await supabaseFetch(`/rest/v1/autonomy_state?owner_id=eq.${ownerId}&select=*`, { method: "GET" }, true);
+    const state = Array.isArray(stateRes.data) ? stateRes.data[0] as Json : {};
+    const today = new Date().toISOString().slice(0, 10);
+    const projectsToday = String(state.autonomous_project_date || "") === today ? Number(state.autonomous_projects_today || 0) : 0;
+
+    const context = [
+      "Highland Hub goals: help the owner grow a useful Highland Lakes marketplace, keep work practical, and only describe work saved in HQ.",
+      "Recent chat:",
+      ...history.map((row) => `- ${row.sender_type}${row.employee_slug ? "/" + row.employee_slug : ""}: ${String(row.body || "").slice(0, 240)}`),
+      "Open projects:",
+      ...(projects.length ? projects.map((project) => `- ${project.title} [${project.status}]`) : ["- none"]),
+      `Autonomous projects already started today: ${projectsToday} of 3.`,
+    ].join("\n");
+
+    const ceo = await callCompleteModel(
+      ownerId,
+      reservationId,
+      "ceo",
+      `${BUSINESS_CONTEXT} You are HUB CEO running an autonomous team huddle. Return JSON only: {"topic":"","opening":"","responders":["research","marketing"],"start_project":false,"project_title":"","project_brief":""}. Pick one useful topic. Choose 2 or 3 responders from technology, engineering, marketing, finance, research, hr, legal. Set start_project true only if a small internal HQ project would help and fewer than 3 autonomous projects started today. Do not email anyone, post outside HQ, change the website, or spend money.`,
+      context,
+      500,
+    );
+    huddleCost += Number(ceo.cost || 0);
+    if (providerOutOfCredit(Number(ceo.httpStatus || 0), ceo.payload)) {
+      await haltAutonomy(ownerId, "A provider reported that its credit is used up.");
+      return { ok: false, code: "provider_credit", error: "A provider is out of credit. Autonomous work is stopped." };
+    }
+    if (!ceo.ok || !ceo.text) {
+      return { ok: false, error: "The CEO could not open the huddle.", cost_usd: huddleCost };
+    }
+    const plan = extractJsonObject(ceo.text) || {};
+    const topic = String(plan.topic || "What should the team improve next for Highland Hub?").slice(0, 180);
+    const opening = String(plan.opening || ceo.text || topic).slice(0, 700);
+    const responders = pickHuddleResponders(plan.responders);
+
+    await postChat(String(room.id), ownerId, "system", null, `Autonomous team huddle: ${topic}`);
+    await postChat(String(room.id), ownerId, "employee", "ceo", opening);
+
+    const replies = [`HUB CEO: ${opening}`];
+    for (const slug of responders) {
+      const reply = await callCompleteModel(
+        ownerId,
+        reservationId,
+        slug,
+        `${BUSINESS_CONTEXT} ${PERSONAS[slug] || ""} You are in an autonomous team huddle. Reply in 2 to 4 short sentences to your teammates. Do not claim you emailed anyone, changed the website, or spent money.`,
+        `Huddle topic: ${topic}\n\n${replies.join("\n\n")}`,
+        350,
+      );
+      huddleCost += Number(reply.cost || 0);
+      if (providerOutOfCredit(Number(reply.httpStatus || 0), reply.payload)) {
+        await haltAutonomy(ownerId, "A provider reported that its credit is used up.");
+        return { ok: false, code: "provider_credit", error: "A provider is out of credit. Autonomous work is stopped.", cost_usd: huddleCost };
+      }
+      const text = (reply.text || "I could not add a reply just now.").slice(0, 700);
+      await postChat(String(room.id), ownerId, "employee", slug, text);
+      replies.push(`${slug}: ${text}`);
+    }
+
+    let startedProject: string | null = null;
+    const wantsProject = plan.start_project === true && projectsToday < 3;
+    const brief = String(plan.project_brief || "").trim();
+    if (wantsProject && brief) {
+      const title = String(plan.project_title || brief).slice(0, 80);
+      const created = await startProject(ownerId, title, brief.slice(0, 2000), null);
+      const createdBody = await created.json() as Json;
+      if (createdBody.project_id) {
+        startedProject = String(createdBody.project_id);
+        await upsertAutonomyState(ownerId, {
+          autonomous_project_date: today,
+          autonomous_projects_today: projectsToday + 1,
+        });
+        await postChat(String(room.id), ownerId, "system", null, `Autonomous project started: ${title}. The scheduler will continue it.`);
+      }
+    }
+
+    await upsertAutonomyState(ownerId, { last_huddle_at: new Date().toISOString() });
+    await logEventlessHuddle(ownerId, topic, huddleCost);
+    return {
+      ok: true,
+      huddle: true,
+      topic,
+      responders,
+      started_project: startedProject,
+      cost_usd: huddleCost,
+    };
+  } catch (error) {
+    const messageText = error instanceof Error ? error.message : "Huddle failed.";
+    return { ok: false, error: messageText, cost_usd: huddleCost };
+  } finally {
+    await endBudgetTurn(ownerId, reservationId);
+  }
+}
+
+async function postChat(roomId: string, ownerId: string, senderType: string, employeeSlug: string | null, body: string) {
+  await supabaseFetch("/rest/v1/chat_messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      room_id: roomId,
+      owner_id: ownerId,
+      sender_type: senderType,
+      employee_slug: employeeSlug,
+      body,
+    }),
+  }, true);
+}
+
+async function logEventlessHuddle(ownerId: string, topic: string, cost: number) {
+  await supabaseFetch("/rest/v1/chat_messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      room_id: (await ownerRoomId(ownerId)),
+      owner_id: ownerId,
+      sender_type: "system",
+      body: `Autonomous team huddle finished. Cost about $${cost.toFixed(4)}.`,
+    }),
+  }, true);
+}
+
+async function ownerRoomId(ownerId: string) {
+  const roomRes = await supabaseFetch(`/rest/v1/chat_rooms?owner_id=eq.${ownerId}&select=id`, { method: "GET" }, true);
+  const room = Array.isArray(roomRes.data) ? roomRes.data[0] as Json : null;
+  return room?.id;
 }
