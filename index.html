@@ -65,11 +65,24 @@
       background: var(--white);
       border: 1px solid var(--line);
     }
-    .project-form, .project-card, .task-card {
+    .project-form, .project-card, .task-card, .autonomy-card {
       border-radius: 13px;
       padding: 14px;
       margin-bottom: 12px;
     }
+    .autonomy-card {
+      background: var(--white);
+      border: 1px solid var(--line);
+    }
+    .autonomy-row, .autonomy-actions {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .autonomy-actions { margin-top: 10px; }
+    .autonomy-actions button { min-height: 42px; }
     .project-form textarea, .project-form input {
       width: 100%;
       border: 1px solid #d8d8ce;
@@ -319,6 +332,18 @@
         <button type="button" class="signout" id="signOutButton">Sign out</button>
       </div>
 
+      <section class="autonomy-card" aria-label="Team autonomy">
+        <div class="autonomy-row">
+          <strong id="autonomyLabel">Autonomy: ON</strong>
+          <span class="small" id="budgetLabel">Budget loading...</span>
+        </div>
+        <div class="autonomy-actions">
+          <button type="button" id="autonomyToggle">Turn autonomy off</button>
+          <button type="button" id="autonomyPause">Pause</button>
+        </div>
+        <p class="small" id="autonomyNote">The team can huddle and continue saved projects on its own. It cannot email anyone, change the website, or spend money.</p>
+      </section>
+
       <div class="notice">
         Each employee uses one fixed AI provider. Product &amp; Technology uses the
         owner's OpenAI credit. The other employees use OpenRouter. The independent
@@ -558,6 +583,7 @@
         showApp();
         await loadChat(session);
         await loadProjects(session);
+        await loadAutonomy(session);
       } catch (error) {
         clearSession();
         showLogin();
@@ -572,6 +598,30 @@
       clearSession();
       showLogin();
       hideStatus();
+    });
+
+    document.getElementById("autonomyToggle").addEventListener("click", async function() {
+      try {
+        const session = await getValidSession();
+        if (!session) throw new Error("Please sign in again.");
+        const current = await callAction(session, { action: "autonomy_status" });
+        const status = await callAction(session, { action: "set_autonomy", enabled: !current.enabled });
+        renderAutonomy(status);
+      } catch (error) {
+        showStatus(error.message || "Autonomy could not be changed.", error.kind || "error");
+      }
+    });
+
+    document.getElementById("autonomyPause").addEventListener("click", async function() {
+      try {
+        const session = await getValidSession();
+        if (!session) throw new Error("Please sign in again.");
+        const current = await callAction(session, { action: "autonomy_status" });
+        const status = await callAction(session, { action: current.paused ? "resume_autonomy" : "pause_autonomy" });
+        renderAutonomy(status);
+      } catch (error) {
+        showStatus(error.message || "Autonomy could not be paused.", error.kind || "error");
+      }
     });
 
     chatForm.addEventListener("submit", async function(event) {
@@ -605,6 +655,7 @@
         }
         await loadChat(session);
         await loadProjects(session);
+        await loadAutonomy(session);
         if (HighlandHubRuntime.shouldOfferProject(message)) {
           offerProjectStart(session, message);
         }
@@ -629,12 +680,33 @@
         showApp();
         await loadChat(session);
         await loadProjects(session);
+        await loadAutonomy(session);
       } catch (error) {
         clearSession();
         showLogin();
         showStatus(error.message || "Please sign in again.", "error");
       }
     })();
+
+    function renderAutonomy(status) {
+      const on = status.enabled && !status.paused && !status.halt_reason;
+      document.getElementById("autonomyLabel").textContent = status.paused ? "Autonomy: PAUSED" : (status.enabled ? "Autonomy: ON" : "Autonomy: OFF");
+      document.getElementById("budgetLabel").textContent =
+        "Left today $" + Number(status.daily_remaining_usd || 0).toFixed(2) +
+        " · lifetime $" + Number(status.lifetime_remaining_usd || 0).toFixed(2);
+      document.getElementById("autonomyToggle").textContent = status.enabled ? "Turn autonomy off" : "Turn autonomy on";
+      document.getElementById("autonomyPause").textContent = status.paused ? "Resume" : "Pause";
+      document.getElementById("autonomyNote").textContent = status.halt_reason
+        ? String(status.halt_reason)
+        : "The team can huddle and continue saved projects on its own. It cannot email anyone, change the website, or spend money.";
+      document.getElementById("autonomyPause").disabled = !status.enabled;
+      return on;
+    }
+
+    async function loadAutonomy(session) {
+      const status = await callAction(session, { action: "autonomy_status" });
+      renderAutonomy(status);
+    }
 
     async function callAction(session, payload) {
       const response = await fetch(FUNCTION_URL, {
