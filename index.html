@@ -89,7 +89,8 @@
       color: #326348;
     }
     .deliverable-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-    .deliverable-actions button, .project-form button { min-height: 42px; }
+    .deliverable-actions button, .project-form button, .continue-project, .start-project-offer { min-height: 42px; }
+    .continue-project, .start-project-offer { margin-top: 8px; }
     iframe.app-preview {
       width: 100%;
       min-height: 280px;
@@ -372,6 +373,7 @@
     </div>
   </main>
 
+  <script src="project-runtime.js"></script>
   <script>
     const SUPABASE_URL = "https://whlgtxtajbcaxutvwevz.supabase.co";
     const SUPABASE_KEY = "sb_publishable_rkr4YJ5zl0b35g85jxQp2g_YYZr1NX-";
@@ -601,11 +603,11 @@
           const kind = response.status === 429 ? "limit" : "error";
           throw Object.assign(new Error(data.error || "The team could not reply."), { kind: kind });
         }
-        if (data.project_id) {
-          await runProject(session, data.project_id);
-        }
         await loadChat(session);
         await loadProjects(session);
+        if (HighlandHubRuntime.shouldOfferProject(message)) {
+          offerProjectStart(session, message);
+        }
       } catch (error) {
         chatMode.textContent = "ERROR";
         showStatus(error.message || "The team could not reply.", error.kind || "error");
@@ -652,15 +654,68 @@
       return data;
     }
 
-    async function runProject(session, projectId) {
-      showStatus("The team is working on this project...", "");
-      for (let i = 0; i < 14; i++) {
-        const data = await callAction(session, { action: "run_step", project_id: projectId });
-        await loadProjects(session);
-        const status = data.project && data.project.status;
-        if (!status || status === "Completed" || status === "Failed" || status === "Paused") break;
+    let projectRunning = false;
+
+    async function runProject(session, projectId, resume) {
+      if (projectRunning) {
+        showStatus("This project is already running.", "limit");
+        return;
       }
-      hideStatus();
+      projectRunning = true;
+      showStatus("The team is working on this project...", "");
+      try {
+        for (let i = 0; i < 14; i++) {
+          const data = await callAction(session, {
+            action: "run_step",
+            project_id: projectId,
+            resume: !!resume && i === 0
+          });
+          await loadProjects(session);
+          const status = data.project && data.project.status;
+          if (!status || status === "Completed" || status === "Failed" || status === "Paused") break;
+        }
+        hideStatus();
+      } catch (error) {
+        if (error.data && error.data.code === "busy") {
+          showStatus("This project is already running. Wait a moment, then tap Continue.", "limit");
+        } else {
+          showStatus(error.message || "The project could not continue.", error.kind || "error");
+        }
+        await loadProjects(session);
+      } finally {
+        projectRunning = false;
+      }
+    }
+
+    function offerProjectStart(session, brief) {
+      const wrap = document.createElement("div");
+      wrap.className = "message system";
+      const text = document.createElement("div");
+      text.textContent = "This looks like work the team could take on as a project. Nothing has been started, and no project budget has been spent.";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "start-project-offer";
+      button.textContent = "Start this as a project";
+      button.addEventListener("click", async function() {
+        button.disabled = true;
+        try {
+          const started = await callAction(session, {
+            action: "start_project",
+            title: brief.slice(0, 80),
+            brief: brief
+          });
+          await runProject(session, started.project_id, false);
+          await loadChat(session);
+          await loadProjects(session);
+        } catch (error) {
+          button.disabled = false;
+          showStatus(error.message || "The project could not start.", error.kind || "error");
+        }
+      });
+      wrap.appendChild(text);
+      wrap.appendChild(button);
+      messages.appendChild(wrap);
+      messages.scrollTop = messages.scrollHeight;
     }
 
     document.getElementById("projectForm").addEventListener("submit", async function(event) {
@@ -674,7 +729,7 @@
         if (!session) throw new Error("Please sign in again.");
         const started = await callAction(session, { action: "start_project", title: brief.slice(0, 80), brief: brief });
         document.getElementById("projectBrief").value = "";
-        await runProject(session, started.project_id);
+        await runProject(session, started.project_id, false);
         await loadChat(session);
       } catch (error) {
         showStatus(error.message || "The project could not start.", error.kind || "error");
@@ -686,10 +741,7 @@
     });
 
     function sandboxDocument(html) {
-      const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';\">";
-      const probe = "<script>window.addEventListener('load',function(){parent.postMessage({type:'hh-check',title:document.title||'',text:(document.body&&document.body.innerText||'').slice(0,200),hasBody:!!document.body},'*');});window.addEventListener('error',function(e){parent.postMessage({type:'hh-check-error',message:String(e.message||'error')},'*');});<\/script>";
-      if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, function(match) { return match + csp + probe; });
-      return "<!DOCTYPE html><html><head>" + csp + probe + "</head><body>" + html + "</body></html>";
+      return HighlandHubRuntime.sandboxDocument(html);
     }
 
     async function loadProjects(session) {
@@ -715,6 +767,26 @@
         status.textContent = project.status + (project.pause_reason ? " · " + project.pause_reason : "");
         card.appendChild(title);
         card.appendChild(status);
+        if (HighlandHubRuntime.projectCanContinue(project)) {
+          const continueBtn = document.createElement("button");
+          continueBtn.type = "button";
+          continueBtn.className = "continue-project";
+          continueBtn.textContent = "Continue";
+          continueBtn.addEventListener("click", async function() {
+            continueBtn.disabled = true;
+            try {
+              const session = await getValidSession();
+              if (!session) throw new Error("Please sign in again.");
+              await runProject(session, project.id, true);
+              await loadChat(session);
+            } catch (error) {
+              showStatus(error.message || "The project could not continue.", error.kind || "error");
+            } finally {
+              continueBtn.disabled = false;
+            }
+          });
+          card.appendChild(continueBtn);
+        }
         tasks.filter(function(task) { return task.project_id === project.id; }).forEach(function(task) {
           const taskCard = document.createElement("div");
           taskCard.className = "task-card";
