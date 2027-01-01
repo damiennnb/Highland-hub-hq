@@ -42,10 +42,45 @@
     return Number(countToday || 0) < 3;
   }
 
+  function topicTokens(topic) {
+    const stop = { the: 1, and: 1, for: 1, with: 1, from: 1, that: 1, this: 1, into: 1 };
+    return String(topic || "").toLowerCase().match(/[a-z0-9]+/g)?.filter(function (token) {
+      return token.length > 2 && !stop[token];
+    }) || [];
+  }
+
+  function topicsAreNearRepeat(left, right) {
+    const a = topicTokens(left);
+    const b = topicTokens(right);
+    if (!a.length || !b.length) return false;
+    const setB = {};
+    b.forEach(function (token) { setB[token] = 1; });
+    let shared = 0;
+    const seen = {};
+    a.forEach(function (token) {
+      if (!seen[token] && setB[token]) shared += 1;
+      seen[token] = 1;
+    });
+    const uniqueA = Object.keys(seen).length;
+    const uniqueB = Object.keys(setB).length;
+    return shared / Math.min(uniqueA, uniqueB) >= 0.6;
+  }
+
+  function topicRepeatsAny(topic, previous) {
+    return (previous || []).some(function (item) { return topicsAreNearRepeat(topic, item); });
+  }
+
+  function projectNeedsWrapUp(stepCount, maxSteps, wrapupDone) {
+    return !wrapupDone && Number(stepCount || 0) >= Number(maxSteps || 30);
+  }
+
   return {
     providerOutOfCredit: providerOutOfCredit,
     pickHuddleResponders: pickHuddleResponders,
     huddleIsDue: huddleIsDue,
-    canStartAutonomousProject: canStartAutonomousProject
+    canStartAutonomousProject: canStartAutonomousProject,
+    topicsAreNearRepeat: topicsAreNearRepeat,
+    topicRepeatsAny: topicRepeatsAny,
+    projectNeedsWrapUp: projectNeedsWrapUp
   };
 });

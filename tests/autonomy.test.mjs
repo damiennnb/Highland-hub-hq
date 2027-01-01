@@ -28,6 +28,23 @@ test("huddles are hourly and autonomous projects stop at three per day", () => {
   assert.equal(autonomy.canStartAutonomousProject(0, true, true, null), false);
 });
 
+test("huddle topics cannot near-repeat and a project wraps up at its step limit", () => {
+  assert.equal(autonomy.topicsAreNearRepeat(
+    "Finalize bilingual marketing copy and social posts",
+    "Finalize bilingual social media assets",
+  ), true);
+  assert.equal(autonomy.topicsAreNearRepeat(
+    "Finalize social posts",
+    "Review saved HQ deliverables and name the next unblocked improvement",
+  ), false);
+  assert.equal(autonomy.topicRepeatsAny("Spanish Accessibility Implementation Review", [
+    "Spanish Accessibility Implementation",
+  ]), true);
+  assert.equal(autonomy.projectNeedsWrapUp(30, 30, false), true);
+  assert.equal(autonomy.projectNeedsWrapUp(12, 30, false), false);
+  assert.equal(autonomy.projectNeedsWrapUp(30, 30, true), false);
+});
+
 test("committed scheduler SQL keeps secrets out of the repository", () => {
   const sql = readFileSync(new URL("../supabase/migrations/20261231030000_autonomous_team.sql", import.meta.url), "utf8");
   const fn = readFileSync(new URL("../supabase/functions/highland-hub-chat/index.ts", import.meta.url), "utf8");
@@ -47,4 +64,13 @@ test("committed scheduler SQL keeps secrets out of the repository", () => {
   assert.match(page, /Autonomy: ON/);
   assert.match(page, /id="autonomyPause"/);
   assert.match(page, /budgetLabel/);
+  const finishSql = readFileSync(new URL("../supabase/migrations/20270101220000_project_finish_and_huddle_topics.sql", import.meta.url), "utf8");
+  assert.match(finishSql, /max_project_steps = 30/);
+  assert.match(finishSql, /e9b2ae9b-a93d-4ae9-a3f1-3b5db2fa53ea/);
+  assert.match(finishSql, /59d86017-6448-4074-81c4-891cc0fb5154/);
+  assert.equal(finishSql.includes("lifetime_budget_usd"), false);
+  assert.equal(finishSql.includes("daily_budget_usd"), false);
+  assert.match(fn, /Needs Mud:/);
+  assert.match(fn, /wrapUpProject/);
+  assert.match(fn, /started_by/);
 });

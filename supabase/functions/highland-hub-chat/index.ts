@@ -538,6 +538,7 @@ Deno.serve(async (req) => {
       }, true);
       const ownerMessage = Array.isArray(ownerInsert.data) ? ownerInsert.data[0] as Json : null;
       if (!ownerMessage?.id) throw new Error("Could not save your message.");
+      await resolveOwnerBlocks(user.id);
 
       await supabaseFetch("/rest/v1/message_assignments", {
         method: "POST",
@@ -914,7 +915,7 @@ async function logEvent(projectId: string, ownerId: string, eventType: string, d
   }, true);
 }
 
-async function startProject(ownerId: string, title: string, brief: string, origin: string | null) {
+async function startProject(ownerId: string, title: string, brief: string, origin: string | null, startedBy = "owner") {
   const roomRes = await supabaseFetch(`/rest/v1/chat_rooms?owner_id=eq.${ownerId}&select=id`, { method: "GET" }, true);
   const room = Array.isArray(roomRes.data) ? roomRes.data[0] as Json : null;
   if (!room?.id) return jsonResponse({ error: "Owner room is not set up yet." }, 500, origin);
@@ -930,7 +931,8 @@ async function startProject(ownerId: string, title: string, brief: string, origi
       title: title.trim() || "New project",
       brief: brief.trim(),
       status: "Pending",
-      max_steps: Number(config?.max_project_steps || 12),
+      max_steps: Number(config?.max_project_steps || 30),
+      started_by: startedBy === "autonomy" ? "autonomy" : "owner",
     }),
   }, true);
   const project = Array.isArray(insert.data) ? insert.data[0] as Json : null;
@@ -1144,7 +1146,7 @@ async function runProjectStep(ownerId: string, projectId: string, origin: string
   if (String(project.status) === "Completed") {
     return jsonResponse({ ok: true, project, done: true }, 200, origin);
   }
-  if (String(project.status) === "Failed" && /step limit/i.test(String(project.pause_reason || "")) && !resume) {
+  if (String(project.status) === "Failed" && /step limit/i.test(String(project.pause_reason || "")) && project.wrapup_done === true && !resume) {
     return jsonResponse({ ok: true, project, done: true }, 200, origin);
   }
 
@@ -1192,15 +1194,22 @@ async function runProjectStep(ownerId: string, projectId: string, origin: string
     );
     const deliverables = Array.isArray(deliverableRes.data) ? deliverableRes.data as Json[] : [];
     const stepCount = Number(project.step_count || 0) + 1;
-    const maxSteps = Number(project.max_steps || 12);
+    const maxSteps = Number(project.max_steps || 30);
 
-    if (stepCount > maxSteps) {
-      await supabaseFetch(`/rest/v1/projects?id=eq.${projectId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "Failed", pause_reason: "This project reached its step limit.", updated_at: new Date().toISOString() }),
-      }, true);
-      return jsonResponse({ ok: false, error: "This project reached its step limit." }, 200, origin);
+    if (Number(project.step_count || 0) >= maxSteps && project.wrapup_done !== true) {
+      const wrapped = await wrapUpProject(ownerId, reservationId, project, tasks, deliverables);
+      if (!wrapped.ok) {
+        await supabaseFetch(`/rest/v1/projects?id=eq.${projectId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            status: "Paused",
+            pause_reason: "The CEO wrap-up was cut off. The scheduler will try again.",
+            updated_at: new Date().toISOString(),
+          }),
+        }, true);
+      }
+      return jsonResponse({ ok: wrapped.ok, wrapped_up: wrapped.ok, project_id: projectId }, 200, origin);
     }
 
     const shared = [
@@ -1210,6 +1219,7 @@ async function runProjectStep(ownerId: string, projectId: string, origin: string
       ...tasks.map((task) => `- ${task.title} [${task.status}] assignee=${task.assignee_slug || "none"}`),
       "Saved deliverables:",
       ...deliverables.map((item) => `- ${item.title} (${item.kind}) by ${item.created_by_slug}: ${String(item.body).slice(0, 500)}`),
+      ...(await redesignSourceNotes(ownerId, String(project.title), String(project.brief))),
     ].join("\n");
 
     if (tasks.length === 0) {
@@ -1612,10 +1622,23 @@ async function handleAutonomyTick(req: Request, origin: string | null) {
     { method: "GET" },
     true,
   );
-  const project = Array.isArray(projectRes.data) ? projectRes.data[0] as Json : null;
+  let project = Array.isArray(projectRes.data) ? projectRes.data[0] as Json : null;
+  if (!project?.id) {
+    const wrapRes = await supabaseFetch(
+      `/rest/v1/projects?owner_id=eq.${ownerId}&status=eq.Failed&wrapup_done=eq.false&pause_reason=ilike.*step limit*&select=id,status,pause_reason&order=updated_at.asc&limit=1`,
+      { method: "GET" },
+      true,
+    );
+    project = Array.isArray(wrapRes.data) ? wrapRes.data[0] as Json : null;
+  }
   if (!project?.id) return jsonResponse({ ok: true, skipped: true, reason: "no_open_project" }, 200, origin);
 
-  const step = await runProjectStep(ownerId, String(project.id), origin, String(project.status) === "Paused");
+  const step = await runProjectStep(
+    ownerId,
+    String(project.id),
+    origin,
+    String(project.status) === "Paused" || String(project.status) === "Failed",
+  );
   const stepBody = await step.json() as Json;
   if (stepBody.code === "daily_budget" || stepBody.code === "lifetime_budget") {
     await haltAutonomy(ownerId, String(stepBody.error || "The AI budget is used up."));
@@ -1662,20 +1685,27 @@ async function runTeamHuddle(ownerId: string) {
     const today = new Date().toISOString().slice(0, 10);
     const projectsToday = String(state.autonomous_project_date || "") === today ? Number(state.autonomous_projects_today || 0) : 0;
 
+    const recentTopics = await recentHuddleTopics(ownerId);
+    const openBlocks = await openOwnerBlocks(ownerId);
     const context = [
       "Highland Hub goals: help the owner grow a useful Highland Lakes marketplace, keep work practical, and only describe work saved in HQ.",
       "Recent chat:",
       ...history.map((row) => `- ${row.sender_type}${row.employee_slug ? "/" + row.employee_slug : ""}: ${String(row.body || "").slice(0, 240)}`),
       "Open projects:",
       ...(projects.length ? projects.map((project) => `- ${project.title} [${project.status}]`) : ["- none"]),
-      `Autonomous projects already started today: ${projectsToday} of 3.`,
+      "Huddle topics from the last 24 hours. Do not repeat or nearly repeat any of these:",
+      ...(recentTopics.length ? recentTopics.map((topic) => `- ${topic}`) : ["- none"]),
+      "Items already waiting on Mud. Do not huddle these again until the owner replies:",
+      ...(openBlocks.length ? openBlocks.map((block) => `- ${block.topic}: ${block.needs}`) : ["- none"]),
+      `Autonomous projects already started today: ${projectsToday} of 3. Owner-started projects do not count toward that limit.`,
+      "If work is blocked on prices, approvals, or another owner decision, set needs_mud to one clear list of what Mud must provide, pick a different unblocked topic, and do not start a project for the blocked item.",
     ].join("\n");
 
     const ceo = await callCompleteModel(
       ownerId,
       reservationId,
       "ceo",
-      `${BUSINESS_CONTEXT} You are HUB CEO running an autonomous team huddle. Return JSON only: {"topic":"","opening":"","responders":["research","marketing"],"start_project":false,"project_title":"","project_brief":""}. Pick one useful topic. Choose 2 or 3 responders from technology, engineering, marketing, finance, research, hr, legal. Set start_project true only if a small internal HQ project would help and fewer than 3 autonomous projects started today. Do not email anyone, post outside HQ, change the website, or spend money.`,
+      `${BUSINESS_CONTEXT} You are HUB CEO running an autonomous team huddle. Return JSON only: {"topic":"","opening":"","responders":["research","marketing"],"start_project":false,"project_title":"","project_brief":"","needs_mud":""}. Pick one useful topic that is not a repeat or near-repeat of the last 24 hours of huddle topics. Choose 2 or 3 responders from technology, engineering, marketing, finance, research, hr, legal. Set start_project true only if a small internal HQ project would help and fewer than 3 autonomous projects started today. If something is blocked on the owner, put the exact missing prices, approvals, or decisions in needs_mud and choose other unblocked work. Do not email anyone, post outside HQ, change the website, or spend money. Do not invent budget caps.`,
       context,
       500,
     );
@@ -1688,9 +1718,23 @@ async function runTeamHuddle(ownerId: string) {
       return { ok: false, error: "The CEO could not open the huddle.", cost_usd: huddleCost };
     }
     const plan = extractJsonObject(ceo.text) || {};
-    const topic = String(plan.topic || "What should the team improve next for Highland Hub?").slice(0, 180);
+    let topic = String(plan.topic || "What should the team improve next for Highland Hub?").slice(0, 180);
+    const blockedTopics = [...recentTopics, ...openBlocks.map((block) => String(block.topic))];
+    if (topicRepeatsAny(topic, blockedTopics)) {
+      topic = freshHuddleTopic(blockedTopics);
+      plan.start_project = false;
+    }
     const opening = String(plan.opening || ceo.text || topic).slice(0, 700);
     const responders = pickHuddleResponders(plan.responders);
+    const needsMud = String(plan.needs_mud || "").trim();
+    if (needsMud && !openBlocks.some((block) => topicRepeatsAny(needsMud, [String(block.needs), String(block.topic)]))) {
+      await postChat(String(room.id), ownerId, "system", null, `Needs Mud: ${needsMud.slice(0, 500)}`);
+      await supabaseFetch("/rest/v1/autonomy_blocks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ owner_id: ownerId, topic: topic.slice(0, 180), needs: needsMud.slice(0, 500) }),
+      }, true);
+    }
 
     await postChat(String(room.id), ownerId, "system", null, `Autonomous team huddle: ${topic}`);
     await postChat(String(room.id), ownerId, "employee", "ceo", opening);
@@ -1720,7 +1764,7 @@ async function runTeamHuddle(ownerId: string) {
     const brief = String(plan.project_brief || "").trim();
     if (wantsProject && brief) {
       const title = String(plan.project_title || brief).slice(0, 80);
-      const created = await startProject(ownerId, title, brief.slice(0, 2000), null);
+      const created = await startProject(ownerId, title, brief.slice(0, 2000), null, "autonomy");
       const createdBody = await created.json() as Json;
       if (createdBody.project_id) {
         startedProject = String(createdBody.project_id);
@@ -1781,4 +1825,121 @@ async function ownerRoomId(ownerId: string) {
   const roomRes = await supabaseFetch(`/rest/v1/chat_rooms?owner_id=eq.${ownerId}&select=id`, { method: "GET" }, true);
   const room = Array.isArray(roomRes.data) ? roomRes.data[0] as Json : null;
   return room?.id;
+}
+
+function topicTokens(topic: string): string[] {
+  const stop = new Set(["the", "and", "for", "with", "from", "that", "this", "into"]);
+  return (topic.toLowerCase().match(/[a-z0-9]+/g) || []).filter((token) => token.length > 2 && !stop.has(token));
+}
+
+function topicsAreNearRepeat(left: string, right: string): boolean {
+  const a = [...new Set(topicTokens(left))];
+  const b = new Set(topicTokens(right));
+  if (!a.length || !b.size) return false;
+  const shared = a.filter((token) => b.has(token)).length;
+  return shared / Math.min(a.length, b.size) >= 0.6;
+}
+
+function topicRepeatsAny(topic: string, previous: string[]): boolean {
+  return previous.some((item) => topicsAreNearRepeat(topic, item));
+}
+
+function freshHuddleTopic(previous: string[]): string {
+  const candidates = [
+    "Review saved HQ deliverables and name the next unblocked improvement",
+    "Check whether open project tasks are stuck and what the team can finish without the owner",
+    "List customer-app gaps the team can fix from saved prototypes",
+    "Summarize completed HQ work and the next practical internal task",
+  ];
+  return candidates.find((topic) => !topicRepeatsAny(topic, previous)) || candidates[0];
+}
+
+async function recentHuddleTopics(ownerId: string): Promise<string[]> {
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const res = await supabaseFetch(
+    `/rest/v1/chat_messages?owner_id=eq.${ownerId}&sender_type=eq.system&created_at=gte.${since}&select=body&order=created_at.desc&limit=40`,
+    { method: "GET" },
+    true,
+  );
+  const rows = Array.isArray(res.data) ? res.data as Json[] : [];
+  return rows
+    .map((row) => String(row.body || ""))
+    .filter((body) => body.startsWith("Autonomous team huddle: "))
+    .map((body) => body.slice("Autonomous team huddle: ".length));
+}
+
+async function openOwnerBlocks(ownerId: string): Promise<Json[]> {
+  const res = await supabaseFetch(
+    `/rest/v1/autonomy_blocks?owner_id=eq.${ownerId}&resolved_at=is.null&select=topic,needs,created_at&order=created_at.desc`,
+    { method: "GET" },
+    true,
+  );
+  return Array.isArray(res.data) ? res.data as Json[] : [];
+}
+
+async function resolveOwnerBlocks(ownerId: string) {
+  await supabaseFetch(`/rest/v1/autonomy_blocks?owner_id=eq.${ownerId}&resolved_at=is.null`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ resolved_at: new Date().toISOString() }),
+  }, true);
+}
+
+async function redesignSourceNotes(ownerId: string, title: string, brief: string): Promise<string[]> {
+  if (!/redesign|customer app|shopping/i.test(`${title} ${brief}`)) return [];
+  const res = await supabaseFetch(
+    `/rest/v1/deliverables?owner_id=eq.${ownerId}&kind=eq.app&select=title,body,created_at&order=created_at.desc&limit=12`,
+    { method: "GET" },
+    true,
+  );
+  const rows = Array.isArray(res.data) ? res.data as Json[] : [];
+  const wanted = rows.filter((row) => /Customer Shopping App Prototype|Multilingual App/i.test(String(row.title)));
+  return wanted.slice(0, 2).map((row) => `Source prototype ${row.title}:\n${String(row.body).slice(0, 3500)}`);
+}
+
+async function wrapUpProject(ownerId: string, reservationId: string, project: Json, tasks: Json[], deliverables: Json[]) {
+  const summary = [
+    `Project: ${project.title}`,
+    `Owner request: ${project.brief}`,
+    "Tasks:",
+    ...tasks.map((task) => `- ${task.title} [${task.status}]`),
+    "Saved deliverables:",
+    ...deliverables.map((item) => `- ${item.title}: ${String(item.body).slice(0, 280)}`),
+  ].join("\n");
+  const ceo = await callCompleteModel(
+    ownerId,
+    reservationId,
+    "ceo",
+    `${BUSINESS_CONTEXT} You are HUB CEO wrapping up a project that reached its step limit. Return JSON only: {"summary":"","deliverable_title":"","deliverable_body":""}. Summarize what is done and what is left. Do not claim the owner approved anything. Do not email anyone or change the website.`,
+    summary,
+    900,
+  );
+  const parsed = ceo.ok && !ceo.truncated ? extractJsonObject(ceo.text) : null;
+  const body = String(parsed?.deliverable_body || parsed?.summary || "").trim();
+  if (!body) return { ok: false };
+  await supabaseFetch("/rest/v1/deliverables", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      project_id: project.id,
+      owner_id: ownerId,
+      kind: "document",
+      title: String(parsed?.deliverable_title || "CEO wrap-up").slice(0, 120),
+      body,
+      mime_type: "text/plain",
+      created_by_slug: "ceo",
+    }),
+  }, true);
+  await supabaseFetch(`/rest/v1/projects?id=eq.${project.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      status: "Completed",
+      pause_reason: "Wrapped up at the step limit.",
+      wrapup_done: true,
+      updated_at: new Date().toISOString(),
+    }),
+  }, true);
+  await logEvent(String(project.id), ownerId, "wrapup", "The CEO saved a wrap-up of what is done and what is left.", undefined, "ceo");
+  return { ok: true };
 }
